@@ -269,9 +269,7 @@ TABLE = "inet debian_chrome"
 def rules(uid, resolv_conf):
     yield f"destroy table {TABLE}"
     yield f"table {TABLE} {{"
-    yield "  chain output {"
-    yield "    type filter hook output priority filter; policy accept;"
-    yield f"    meta skuid != {uid} return"
+    yield "  chain browser {"
     for line in resolv_conf.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[0] == "nameserver":
@@ -286,6 +284,11 @@ def rules(uid, resolv_conf):
            "169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, "
            "224.0.0.0/4, 240.0.0.0/4 } reject")
     yield "    ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } reject"
+    yield "  }"
+    # Kernel traffic without a socket UID must never enter the browser filter.
+    yield "  chain output {"
+    yield "    type filter hook output priority filter; policy accept;"
+    yield f"    meta skuid {uid} jump browser"
     yield "  }"
     yield "}"
 
