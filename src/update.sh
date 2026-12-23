@@ -1,12 +1,13 @@
 #!/bin/bash
 # Sourced under the install lock. Only add an access path when migrating old installs.
-declare -g cfg lib bin units stage work switching
+declare -g cfg lib bin units stage work switching documents
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
 added_terminal=no
 added_telegram=no
 added_path=no
+added_documents=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -20,7 +21,7 @@ program_matches() {
         cmp -s "$work/debian-chrome-session.service" "$units/debian-chrome-session.service" &&
         cmp -s "$work/debian-chrome-terminal.service" "$units/debian-chrome-terminal.service" &&
         cmp -s "$work/debian-chrome-telegram.service" "$units/debian-chrome-telegram.service" &&
-        diff -qr --exclude=__pycache__ "$work/new" "$lib" >/dev/null
+        diff -qr --exclude=__pycache__ --exclude=locale "$work/new" "$lib" >/dev/null
 }
 
 finish_update() {
@@ -45,6 +46,7 @@ finish_update() {
                 rm -f "$units/debian-chrome-telegram.service" || restored=no
                 remove_empty_state /var/lib/debian-chrome-telegram
             fi
+            if [[ $added_documents == yes ]]; then remove_empty_state "$documents"; fi
             systemctl daemon-reload || restored=no
         fi
         if ((${#active[@]})); then
@@ -90,6 +92,7 @@ update_installation() {
         [[ -s $cfg/cert.pem && -s $cfg/key.pem ]] || fail '证书或密钥缺失，已取消更新。'
         scheme=https
     fi
+    check_documents
     # Keep the replacement and old program on the same filesystem for renames.
     umask 077
     work=$(mktemp -d "$lib.update.XXXXXXXX")
@@ -114,6 +117,7 @@ update_installation() {
     WARP="$warp" python3 -I "$stage/guard.py" check
     check_terminal_account
     install_desktop_dependencies
+    lib="$work/new" install_editor_locale
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
     if [[ -f $units/debian-chrome-terminal.service ]]; then
@@ -144,6 +148,7 @@ update_installation() {
     install -m 644 "$work"/debian-chrome{,-session,-terminal,-telegram}.service "$units/"
     systemctl daemon-reload
     if ((${#active[@]})); then
+        if [[ ! -e $documents && ! -L $documents ]]; then added_documents=yes; fi
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
         terminal_ready

@@ -245,8 +245,8 @@ for (const button of menu.querySelectorAll('[data-clear]')) {
       ? '将断开所有桌面连接，结束全部终端会话，关闭运行中的桌面应用，并清空以下应用在这台 VPS 上的持久和临时资料。'
       : '将关闭以下应用，删除它们在这台 VPS 上的持久资料和临时资料。';
     byId('clear-preserved').textContent = restart
-      ? 'VPS 本身不会重启。页面将自动重连新桌面。Telegram 云端消息、VPS 上的其他文件、桌面密码和配置会保留。'
-      : '保留 Telegram 云端消息、VPS 上的其他文件、终端、桌面密码和配置。';
+      ? '请先保存文档，未保存的修改会丢失。保留已保存的桌面文档、Telegram 云端消息、其他文件、密码和配置。VPS 不会重启，页面会自动重连。'
+      : '保留桌面文档、Telegram 云端消息、其他文件、终端、桌面密码和配置。';
     byId('browser-data').hidden = scope === 'telegram';
     byId('telegram-data').hidden = scope === 'browser';
     byId('clear-details').hidden = false;

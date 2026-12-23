@@ -45,22 +45,32 @@ python3() {
 
 main_update() {
     stage=$(mktemp -d "$root/stage.XXXXXXXX")
+    # Match the installer's cleanup for errors before update_installation
+    # takes over the EXIT trap (including a conflicting documents directory).
+    trap 'rm -rf -- "$stage"' EXIT
     unpack_files
     # shellcheck source=src/settings.sh
     source "$stage/settings.sh"
     terminal_ready() { :; }
     check_terminal_account() { :; }
     install_desktop_dependencies() { :; }
+    install_editor_locale() { mkdir -p "$lib/locale"; }
+    # No real system account is needed to check the directory's owner.
+    stat() {
+        [[ $* == "-c %U:%G -- $root/documents" ]] || exit 2
+        if [[ -e $root/foreign ]]; then echo root:root; else echo dchrome:dchrome; fi
+    }
     create_terminal_account() { touch "$root/new-account"; }
     create_telegram_account() { touch "$root/tg-account"; }
     # Called from the installer's EXIT handler after a simulated failure.
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2329,SC2317
     userdel() {
         if [[ $1 == dchrome-term ]]; then rm "$root/new-account"; else rm "$root/tg-account"; fi
     }
     # shellcheck source=src/update.sh
     source "$stage/update.sh"
-    # shellcheck disable=SC2329
+    # Called by the bundled rollback handler on EXIT.
+    # shellcheck disable=SC2329,SC2317
     remove_empty_state() { :; }
     update_installation
 }
@@ -70,7 +80,7 @@ run_update() {
     export -f main_update systemctl python3
     bash -euo pipefail -c '
         source install.sh
-        root=$1 cfg=$1/config lib=$1/lib bin=$1/debian-chrome units=$1/units
+        root=$1 cfg=$1/config lib=$1/lib bin=$1/debian-chrome units=$1/units documents=$1/documents
         main_update
     ' _ "$root"
 }
@@ -81,6 +91,14 @@ if run_update; then exit 1; fi
 if grep -q '^stop ' "$root/actions"; then exit 1; fi
 
 rm "$root/transient"
+# An old desktop must not adopt an existing path, even if the owner matches.
+mkdir "$root/documents"
+if run_update; then exit 1; fi
+rmdir "$root/documents"
+ln -s "$root/missing" "$root/documents"
+if run_update; then exit 1; fi
+rm "$root/documents"
+if grep -q '^stop ' "$root/actions"; then exit 1; fi
 touch "$root/fail"
 status=0
 run_update || status=$?
@@ -100,11 +118,17 @@ cmp "$bin" src/manage.sh
 cmp "$units/debian-chrome-terminal.service" src/terminal.service
 [[ -e $root/new-account ]]
 grep -q '^IPAddressDeny=any' "$units/debian-chrome-session.service"
+grep -Fxq 'StateDirectory=debian-chrome-documents' "$units/debian-chrome-session.service"
 grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$units/debian-chrome.service"
 grep -q '^LoadCredential=key:' "$units/debian-chrome.service"
 diff -r "$root/original" "$cfg"
 
 : > "$root/actions"
+mkdir "$root/documents"
+echo saved > "$root/documents/note.txt"
+touch "$root/foreign"
+if run_update; then exit 1; fi
+rm "$root/foreign"
 run_update
 [[ ! -s $root/actions && -f $root/running ]]
 diff -r "$root/original" "$cfg"
@@ -113,6 +137,7 @@ rm "$root/running"
 echo old > "$lib/session.sh"
 run_update
 [[ ! -f $root/running ]]
+grep -Fxq saved "$root/documents/note.txt"
 cmp "$lib/session.sh" src/session.sh
 diff -r "$root/original" "$cfg"
 if compgen -G "$root/lib.update.*" || compgen -G "$root/stage.*"; then exit 1; fi

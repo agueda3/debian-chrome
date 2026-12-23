@@ -11,6 +11,7 @@ cfg=/etc/debian-chrome
 lib=/usr/local/lib/debian-chrome
 bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
+documents=/var/lib/debian-chrome-documents
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
 terminal_admin=no
@@ -18,7 +19,7 @@ chrome_persist='' telegram='' telegram_persist=''
 access_path=''
 desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
                   fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
-                  tint2 xterm xdotool sudo fonts-dejavu-mono)
+                  tint2 xterm mousepad locales xdotool sudo fonts-dejavu-mono)
 unset access_password
 access_password=''
 defaults=no
@@ -233,6 +234,28 @@ install_desktop_dependencies() {
     fi
 }
 
+install_editor_locale() {
+    # Gettext ignores LANGUAGE under C.UTF-8. Give Mousepad private Chinese
+    # messages without regenerating system locales or changing the VPS locale.
+    local messages=zh_CN.utf8/LC_MESSAGES/SYS_LC_MESSAGES
+    if localedef --no-archive -i zh_CN -f UTF-8 "$stage/zh_CN.utf8" && [[ -f $stage/$messages ]]; then
+        install -D -m 644 "$stage/$messages" "$lib/locale/$messages"
+    else
+        echo '无法生成中文菜单，文本编辑器将使用系统默认语言。' >&2
+    fi
+}
+
+check_documents() {
+    # systemd can change ownership recursively when adopting a StateDirectory.
+    if [[ ! -e $documents && ! -L $documents ]]; then return; fi
+    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $documents || -L $documents ||
+          $(stat -c '%U:%G' -- "$documents") != dchrome:dchrome ]] ||
+        ! grep -Fxq 'StateDirectory=debian-chrome-documents' "$lib/session.service" ||
+        mountpoint -q -- "$documents"; then
+        fail "无法确认桌面文本文档目录归属，请先检查 $documents。"
+    fi
+}
+
 check_terminal_account() {
     if [[ -f $units/debian-chrome-telegram.service && -f $lib/telegram.service ]]; then
         [[ $(id -u dchrome-tg) != 0 && $(id -gn dchrome-tg) == dchrome-tg ]] ||
@@ -357,6 +380,7 @@ main() {
             fi
         done
     fi
+    check_documents
     check_terminal_account
     choose_settings
     choose_access_path
@@ -394,6 +418,7 @@ main() {
     save_password
     ensure_certificate
     install_files
+    install_editor_locale
     render_units
     set_terminal_admin "$terminal_admin"
     systemctl daemon-reload

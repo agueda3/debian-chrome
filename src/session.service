@@ -21,6 +21,7 @@ Environment=LANGUAGE=zh_CN:zh
 RuntimeDirectory=debian-chrome
 RuntimeDirectoryMode=0750
 StateDirectory=debian-chrome-browser
+StateDirectory=debian-chrome-documents
 StateDirectoryMode=0700
 ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
 # WARP_CHECK

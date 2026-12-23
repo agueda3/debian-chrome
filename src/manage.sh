@@ -360,12 +360,22 @@ update() {
 }
 
 uninstall() {
+    local documents=/var/lib/debian-chrome-documents remove_documents=no
     if [[ ${1:-} != --yes ]]; then
-        read -rp '永久删除桌面、浏览器和 Telegram 资料、配置、密码及证书。输入 uninstall 确认，回车取消：' reply
+        read -rp '将永久删除桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
+    fi
+    if [[ -f $cfg/managed && -f $lib/session.service && ( -e $documents || -L $documents ) ]] &&
+        grep -Fxq 'StateDirectory=debian-chrome-documents' "$lib/session.service"; then
+        if [[ ! -d $documents || -L $documents || $(stat -c '%U:%G' -- "$documents") != dchrome:dchrome ]] ||
+            mountpoint -q -- "$documents"; then
+            fail "无法确认桌面文本文档目录归属，请先检查 $documents。"
+        fi
+        remove_documents=yes
     fi
     systemctl disable --now "$service"
     systemctl stop "$session"
+    if [[ $remove_documents == yes ]]; then rm -rf --one-file-system -- "$documents"; fi
     if [[ -f $lib/terminal.service ]]; then
         set_terminal_admin no
         systemctl stop debian-chrome-terminal.service

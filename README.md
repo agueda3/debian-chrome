@@ -1,6 +1,6 @@
 # debian-chrome
 
-在 Debian 13 VPS 上一键部署轻量云桌面。使用 [Debian 13 官方 Ceratopsian 壁纸](https://bits.debian.org/2024/12/ceratopsian-will-be-the-default-theme-for-debian-13.html)、GTK 3、Openbox 和 tint2。电脑或手机登录后，点击图标即可打开中文 Chromium、本机终端或选装的 Telegram Desktop。Chromium 默认通过 VPS 直连，也可单独使用 Cloudflare WARP。
+在 Debian 13 VPS 上一键部署轻量云桌面。使用 [Debian 13 官方 Ceratopsian 壁纸](https://bits.debian.org/2024/12/ceratopsian-will-be-the-default-theme-for-debian-13.html)、GTK 3、Openbox 和 tint2。电脑或手机登录后，可以使用中文 Chromium、本机终端、Mousepad 文本编辑器和选装的 Telegram Desktop。Chromium 默认通过 VPS 直连，也可单独使用 Cloudflare WARP。
 
 **仅供个人使用。** 所有登录设备共享同一个桌面和已登录的应用。终端直接操作这台 VPS。免密 `sudo su` 默认关闭，**一旦开启，任何能登录桌面的人都能取得 VPS 的 root 权限**。请使用独立强密码、HTTPS 和 IP 白名单。
 
@@ -48,11 +48,19 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 2. 在本地浏览器打开包含目录的完整地址，例如 `https://203.0.113.10:12345/myDesk_7p9/`，保留末尾的 `/`。默认使用自签名证书，首次访问会有警告。**先核对证书详情中的 SHA-256 指纹**，与 SSH 终端显示的一致后再输入账号密码。
 3. 点击桌面图标打开应用。在远程 Chromium 地址栏输入网址并回车。最小化后点击顶部任务栏恢复窗口。关闭最后一个 Chromium 窗口后仍可使用桌面，再点图标就能重新打开浏览器。
 
-![Debian 13 远程桌面的三个应用图标和顶部任务栏](docs/desktop.png)
+![Debian 13 云桌面和打开出行清单的中文文本编辑器](docs/desktop.png)
 
 **只访问 IP 和端口看到 403 属于正常情况。** 根路径、错误目录及缺少末尾斜杠的地址均不会弹出登录框。正确目录下的页面、静态资源和 WebSocket 连接仍要求密码。目录可能出现在浏览历史、终端输出或上游代理日志中，请不要将目录当作密码。忘记完整地址时，在 SSH 终端运行 `debian-chrome info`。
 
 左侧小箭头可展开桌面操作菜单。手机上先打开 Chromium，再点「浏览器地址栏」，输入网址后点「粘贴到远端」，最后点「回车」。
+
+### 桌面文本文档
+
+1. 在桌面空白处右键选择「新建文本文档」，或直接点击同名图标。输入文件名，按回车创建。自动补全 `.txt`，遇到同名文件会提示改名。
+2. 文档会在 [Mousepad](https://packages.debian.org/trixie/mousepad) 中打开。点击工具栏的保存按钮或按 `Ctrl + S` 保存。按 `Ctrl + Z` 撤销，`Ctrl + F` 查找。也可使用中文拼音和左侧「输入文字」。
+3. 点击桌面上的文档图标继续编辑。右键文档可以重命名或删除，删除前会再次确认。重命名或删除前请先关闭这份文档。
+
+桌面显示 `/var/lib/debian-chrome-documents/` 中的普通 `.txt` 文件。**已保存的文档在更新、重启和清空浏览器或 Telegram 资料后仍会保留**，所有登录此桌面的人都可读写。关闭桌面前请先保存，卸载前请另行备份。
 
 ### 中文输入与右键翻译
 
@@ -82,7 +90,7 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 | 清空所有资料 | 执行上面两项，桌面和终端继续运行 |
 | 重启并清空所有会话 | 清除两款应用资料，再结束所有桌面连接、终端和正在运行的应用，自动重连新桌面 |
 
-以上操作保留访问目录、密码、证书和应用设置，不会重启 VPS，也不会删除手动保存到项目资料目录以外的文件、系统日志或云端资料。请先备份重要文件。
+以上操作保留已保存的桌面文档、访问目录、密码、证书和应用设置，不会重启 VPS，也不会删除手动保存到项目资料目录以外的文件、系统日志或云端资料。请先备份重要文件。
 
 ### 终端和 root 权限
 
@@ -142,7 +150,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 
 - 更新会补齐缺少的依赖，保留 `/etc/debian-chrome/` 中的配置、密码、证书和密钥，以及应用的持久资料。程序有变化时重启正在运行的服务，已停止的服务保持停止。下载失败或没有变化时不会打断会话。
 - 更新前请保存工作，更新后刷新本地页面。替换或启动检查失败时，更新器会尝试恢复旧程序，但无法恢复已结束的会话。需要暂缓重启时，可把 `--update` 换成 `--update-menu`，仅刷新菜单及相关脚本，稍后再选 **10** 完成升级。
-- **卸载会永久删除持久资料。** 选 **11** 或运行 `debian-chrome uninstall`，输入 `uninstall` 确认。卸载会移除 `/var/lib/debian-chrome-browser` 和 `/var/lib/debian-chrome-telegram`、专用账号、免密授权、服务、网络规则、程序、配置、密码和证书。通过 APT 安装的软件包会保留。
+- **卸载会永久删除桌面文档和持久资料，请先备份。** 选 **11** 或运行 `debian-chrome uninstall`，输入 `uninstall` 确认。卸载会移除 `/var/lib/debian-chrome-documents`、`/var/lib/debian-chrome-browser` 和 `/var/lib/debian-chrome-telegram`、专用账号、免密授权、服务、网络规则、程序、配置、密码和证书。通过 APT 安装的软件包会保留。
 
 ### 常用命令
 

@@ -70,6 +70,13 @@ openbox --config-file "$HOME/rc.xml" &
 wm_pid=$!
 
 lib=/usr/local/lib/debian-chrome
+# Mousepad uses a session-local keyfile. Only saved documents persist.
+mkdir -p "$HOME/.config/glib-2.0/settings"
+cat > "$HOME/.config/glib-2.0/settings/keyfile" <<'SETTINGS'
+[org/xfce/mousepad/preferences/window]
+path-in-title=false
+toolbar-visible=true
+SETTINGS
 # shellcheck source=src/pinyin.sh
 source "$lib/pinyin.sh"
 # Keep the desktop usable with the web text editor if the IME fails to start.
