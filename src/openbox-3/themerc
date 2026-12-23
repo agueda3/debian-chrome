@@ -1,0 +1,42 @@
+! Window decorations for the private desktop only.
+border.width: 1
+padding.width: 5
+padding.height: 2
+window.handle.width: 3
+window.client.padding.width: 0
+window.label.text.justify: center
+
+window.active.border.color: #62676d
+window.inactive.border.color: #95989c
+window.*.title.separator.color: #c0bfbc
+window.active.title.bg: Flat Gradient Vertical
+window.active.title.bg.color: #faf9f8
+window.active.title.bg.colorTo: #e6e5e3
+window.inactive.title.bg: Flat Solid
+window.inactive.title.bg.color: #eeedeb
+window.*.label.bg: Parentrelative
+! Openbox 3 counts shadow offset in label height even at zero opacity.
+! Add 12px to the button targets while keeping the title text at 12pt.
+window.*.label.text.font: shadow=y:shadowtint=0:shadowoffset=12
+window.active.label.text.color: #292d32
+window.inactive.label.text.color: #696d72
+window.*.handle.bg: Flat Solid
+window.*.handle.bg.color: #deddda
+window.*.grip.bg: Flat Solid
+window.*.grip.bg.color: #c0bfbc
+
+window.*.button.*.bg: Parentrelative
+window.active.button.*.image.color: #25292e
+window.inactive.button.*.image.color: #65696f
+window.*.button.*.hover.bg: Flat Solid
+window.*.button.*.hover.bg.color: #d2d1cf
+window.*.button.*.pressed.bg: Flat Solid
+window.*.button.*.pressed.bg.color: #bcbbb8
+window.*.button.close.hover.bg.color: #c53238
+window.*.button.close.pressed.bg.color: #9b252b
+window.active.button.close.hover.image.color: #ffffff
+window.inactive.button.close.hover.image.color: #ffffff
+window.active.button.close.pressed.image.color: #ffffff
+window.inactive.button.close.pressed.image.color: #ffffff
+window.active.button.*.disabled.image.color: #a5a6a8
+window.inactive.button.*.disabled.image.color: #a5a6a8

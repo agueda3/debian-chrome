@@ -382,7 +382,7 @@ create_accounts() {
 }
 
 unpack_files() {
-    mkdir -p "$stage/web" "$stage/extension"
+    mkdir -p "$stage/web" "$stage/extension" "$stage/openbox-3"
     cat > "$stage/session.sh" <<'DCHROME_SESSION_SH'
 #!/bin/bash
 set -euo pipefail
@@ -426,6 +426,17 @@ xdpyinfo >/dev/null
 cat > "$HOME/rc.xml" <<'XML'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <desktops><number>1</number></desktops>
+  <theme>
+    <name>/usr/local/lib/debian-chrome</name>
+    <titleLayout>NLIMC</titleLayout>
+    <!-- Openbox sizes the actual button hit boxes from the title font. -->
+    <font place="ActiveWindow">
+      <name>Noto Sans CJK SC</name><size>12</size><weight>Bold</weight>
+    </font>
+    <font place="InactiveWindow">
+      <name>Noto Sans CJK SC</name><size>12</size><weight>Bold</weight>
+    </font>
+  </theme>
   <keyboard>
     <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
@@ -438,11 +449,21 @@ cat > "$HOME/rc.xml" <<'XML'
     <context name="Titlebar">
       <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
       <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
-      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+      <!-- After a viewport change the old position can put the buttons off screen.
+           Constrain the restored frame to the current desktop without recentering it. -->
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize"/>
+        <action name="MoveResizeTo"><monitor>all</monitor></action>
+      </mousebind>
     </context>
     <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
     <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
-    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Maximize">
+      <mousebind button="Left" action="Click">
+        <action name="ToggleMaximize"/>
+        <action name="MoveResizeTo"><monitor>all</monitor></action>
+      </mousebind>
+    </context>
     <context name="BottomLeft BottomRight Bottom Left Right Top TopLeft TopRight">
       <mousebind button="Left" action="Drag"><action name="Resize"/></mousebind>
     </context>
@@ -1038,6 +1059,86 @@ time1_font = Noto Sans CJK SC Bold 10
 clock_font_color = #ecf5ff 100
 clock_padding = 10 0
 DCHROME_TINT2RC
+    cat > "$stage/openbox-3/themerc" <<'DCHROME_OPENBOX-3_THEMERC'
+! Window decorations for the private desktop only.
+border.width: 1
+padding.width: 5
+padding.height: 2
+window.handle.width: 3
+window.client.padding.width: 0
+window.label.text.justify: center
+
+window.active.border.color: #62676d
+window.inactive.border.color: #95989c
+window.*.title.separator.color: #c0bfbc
+window.active.title.bg: Flat Gradient Vertical
+window.active.title.bg.color: #faf9f8
+window.active.title.bg.colorTo: #e6e5e3
+window.inactive.title.bg: Flat Solid
+window.inactive.title.bg.color: #eeedeb
+window.*.label.bg: Parentrelative
+! Openbox 3 counts shadow offset in label height even at zero opacity.
+! Add 12px to the button targets while keeping the title text at 12pt.
+window.*.label.text.font: shadow=y:shadowtint=0:shadowoffset=12
+window.active.label.text.color: #292d32
+window.inactive.label.text.color: #696d72
+window.*.handle.bg: Flat Solid
+window.*.handle.bg.color: #deddda
+window.*.grip.bg: Flat Solid
+window.*.grip.bg.color: #c0bfbc
+
+window.*.button.*.bg: Parentrelative
+window.active.button.*.image.color: #25292e
+window.inactive.button.*.image.color: #65696f
+window.*.button.*.hover.bg: Flat Solid
+window.*.button.*.hover.bg.color: #d2d1cf
+window.*.button.*.pressed.bg: Flat Solid
+window.*.button.*.pressed.bg.color: #bcbbb8
+window.*.button.close.hover.bg.color: #c53238
+window.*.button.close.pressed.bg.color: #9b252b
+window.active.button.close.hover.image.color: #ffffff
+window.inactive.button.close.hover.image.color: #ffffff
+window.active.button.close.pressed.image.color: #ffffff
+window.inactive.button.close.pressed.image.color: #ffffff
+window.active.button.*.disabled.image.color: #a5a6a8
+window.inactive.button.*.disabled.image.color: #a5a6a8
+DCHROME_OPENBOX-3_THEMERC
+    cat > "$stage/openbox-3/iconify.xbm" <<'DCHROME_OPENBOX-3_ICONIFY_XBM'
+#define iconify_width 14
+#define iconify_height 14
+static unsigned char iconify_bits[] = {
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0xff, 0x3f, 0xff, 0x3f,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00 };
+DCHROME_OPENBOX-3_ICONIFY_XBM
+    cat > "$stage/openbox-3/max.xbm" <<'DCHROME_OPENBOX-3_MAX_XBM'
+#define max_width 14
+#define max_height 14
+static unsigned char max_bits[] = {
+   0xff, 0x3f, 0xff, 0x3f, 0x03, 0x30, 0x03, 0x30,
+   0x03, 0x30, 0x03, 0x30, 0x03, 0x30, 0x03, 0x30,
+   0x03, 0x30, 0x03, 0x30, 0x03, 0x30, 0x03, 0x30,
+   0xff, 0x3f, 0xff, 0x3f };
+DCHROME_OPENBOX-3_MAX_XBM
+    cat > "$stage/openbox-3/max_toggled.xbm" <<'DCHROME_OPENBOX-3_MAX_TOGGLED_XBM'
+#define max_toggled_width 14
+#define max_toggled_height 14
+static unsigned char max_toggled_bits[] = {
+   0xf8, 0x3f, 0xf8, 0x3f, 0x18, 0x30, 0xff, 0x37,
+   0xff, 0x37, 0x03, 0x36, 0x03, 0x36, 0x03, 0x36,
+   0x03, 0x36, 0x03, 0x3e, 0x03, 0x3e, 0x03, 0x06,
+   0xff, 0x07, 0xff, 0x07 };
+DCHROME_OPENBOX-3_MAX_TOGGLED_XBM
+    cat > "$stage/openbox-3/close.xbm" <<'DCHROME_OPENBOX-3_CLOSE_XBM'
+#define close_width 14
+#define close_height 14
+static unsigned char close_bits[] = {
+   0x03, 0x30, 0x07, 0x38, 0x0e, 0x1c, 0x1c, 0x0e,
+   0x38, 0x07, 0xf0, 0x03, 0xe0, 0x01, 0xe0, 0x01,
+   0xf0, 0x03, 0x38, 0x07, 0x1c, 0x0e, 0x0e, 0x1c,
+   0x07, 0x38, 0x03, 0x30 };
+DCHROME_OPENBOX-3_CLOSE_XBM
     cat > "$stage/downloads.py" <<'DCHROME_DOWNLOADS_PY'
 """Manage downloaded files from the desktop, without opening browser profiles."""
 from contextlib import contextmanager
@@ -4300,10 +4401,11 @@ install_manager() {
 }
 
 install_files() {
-    install -d -m 755 "$lib" "$lib/web" "$lib/extension"
+    install -d -m 755 "$lib" "$lib/web" "$lib/extension" "$lib/openbox-3"
     install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,downloads.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc} "$lib/"
     install -m 644 "$stage"/{terminal.sh,terminal.py,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
+    install -m 644 "$stage"/openbox-3/* "$lib/openbox-3/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
 }

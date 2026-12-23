@@ -382,7 +382,7 @@ create_accounts() {
 }
 
 unpack_files() {
-    mkdir -p "$stage/web" "$stage/extension"
+    mkdir -p "$stage/web" "$stage/extension" "$stage/openbox-3"
     # BUNDLE_FILES
 }
 
@@ -392,10 +392,11 @@ install_manager() {
 }
 
 install_files() {
-    install -d -m 755 "$lib" "$lib/web" "$lib/extension"
+    install -d -m 755 "$lib" "$lib/web" "$lib/extension" "$lib/openbox-3"
     install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,downloads.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc} "$lib/"
     install -m 644 "$stage"/{terminal.sh,terminal.py,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
+    install -m 644 "$stage"/openbox-3/* "$lib/openbox-3/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
 }

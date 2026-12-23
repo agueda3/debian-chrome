@@ -109,7 +109,11 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 
 ### 本机 SSH 终端和 root 权限
 
-双击「SSH 终端」即可通过 OpenSSH 免密登录这台 VPS，使用所选账号的交互式登录 Shell、家目录和配置。管理员可运行 `debian-chrome admin`，或选菜单 **12**，选择账号并输入 `y` 确认。切换后已有桌面终端会关闭，双击图标即可重新登录。
+双击「SSH 终端」即可通过 OpenSSH 免密登录这台 VPS，使用所选账号的交互式登录 Shell、家目录和配置。窗口右上角从左到右是最小化、最大化或还原、关闭。双击标题栏也可以在最大化和原始大小之间切换。
+
+![SSH 终端标题栏，鼠标移到关闭按钮上时显示红底白叉](docs/terminal-buttons.png)
+
+管理员可运行 `debian-chrome admin`，或选菜单 **12**，选择账号并输入 `y` 确认。切换后已有桌面终端会关闭，双击图标即可重新登录。
 
 | 选项 | 登录方式 |
 | --- | --- |

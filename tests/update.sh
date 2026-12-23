@@ -153,6 +153,7 @@ grep -Eq '^[a-f0-9]{32}$' "$cfg/access-path"
 cp -p "$cfg/access-path" "$root/original/"
 [[ -f $root/running && -x $bin && ! -f $lib/previous ]]
 cmp "$lib/session.sh" src/session.sh
+diff -r src/openbox-3 "$lib/openbox-3"
 cmp "$lib/downloads.py" src/downloads.py
 cmp "$lib/terminal.py" src/terminal.py
 cmp "$lib/terminal.sh" src/terminal.sh

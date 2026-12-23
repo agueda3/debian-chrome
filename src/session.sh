@@ -40,6 +40,17 @@ xdpyinfo >/dev/null
 cat > "$HOME/rc.xml" <<'XML'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <desktops><number>1</number></desktops>
+  <theme>
+    <name>/usr/local/lib/debian-chrome</name>
+    <titleLayout>NLIMC</titleLayout>
+    <!-- Openbox sizes the actual button hit boxes from the title font. -->
+    <font place="ActiveWindow">
+      <name>Noto Sans CJK SC</name><size>12</size><weight>Bold</weight>
+    </font>
+    <font place="InactiveWindow">
+      <name>Noto Sans CJK SC</name><size>12</size><weight>Bold</weight>
+    </font>
+  </theme>
   <keyboard>
     <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
@@ -52,11 +63,21 @@ cat > "$HOME/rc.xml" <<'XML'
     <context name="Titlebar">
       <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
       <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
-      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+      <!-- After a viewport change the old position can put the buttons off screen.
+           Constrain the restored frame to the current desktop without recentering it. -->
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize"/>
+        <action name="MoveResizeTo"><monitor>all</monitor></action>
+      </mousebind>
     </context>
     <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
     <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
-    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Maximize">
+      <mousebind button="Left" action="Click">
+        <action name="ToggleMaximize"/>
+        <action name="MoveResizeTo"><monitor>all</monitor></action>
+      </mousebind>
+    </context>
     <context name="BottomLeft BottomRight Bottom Left Right Top TopLeft TopRight">
       <mousebind button="Left" action="Drag"><action name="Resize"/></mousebind>
     </context>
