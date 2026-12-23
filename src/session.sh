@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-# The desktop and Chromium share one private input-method bus. Only the
+# The desktop and browsers share one private input-method bus. Only the
 # desktop signals readiness, after X11 and the launchers are in place.
 if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
     exec env -u NOTIFY_SOCKET DESKTOP_NOTIFY_SOCKET="$NOTIFY_SOCKET" \
@@ -63,6 +63,7 @@ cat > "$HOME/rc.xml" <<'XML'
   </mouse>
   <applications>
     <application class="Chromium" type="normal"><decor>no</decor><maximized>yes</maximized></application>
+    <application class="Google-chrome" type="normal"><decor>no</decor><maximized>yes</maximized></application>
   </applications>
 </openbox_config>
 XML

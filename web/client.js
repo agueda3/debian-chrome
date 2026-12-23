@@ -247,8 +247,9 @@ for (const button of menu.querySelectorAll('[data-clear]')) {
     byId('clear-preserved').textContent = restart
       ? '请先保存文档，未保存的修改会丢失。保留已保存的桌面文档、Telegram 云端消息、其他文件、密码和配置。VPS 不会重启，页面会自动重连。'
       : '保留桌面文档、Telegram 云端消息、其他文件、终端、桌面密码和配置。';
-    byId('browser-data').hidden = scope === 'telegram';
-    byId('telegram-data').hidden = scope === 'browser';
+    for (const app of ['chrome', 'browser', 'telegram']) {
+      byId(app + '-data').hidden = !restart && scope !== 'all' && scope !== app;
+    }
     byId('clear-details').hidden = false;
     clearResult.textContent = '';
     clearCancel.textContent = '取消';
@@ -272,7 +273,8 @@ clearConfirm.onclick = async () => {
   clearCancel.disabled = clearConfirm.disabled = true;
   clearResult.textContent = '正在清空资料…';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  // A combined cleanup can wait up to 40 seconds for each of two services.
+  const timeout = setTimeout(() => controller.abort(), 90000);
   let status;
   try {
     const response = await fetch('./clear', {
@@ -295,7 +297,7 @@ clearConfirm.onclick = async () => {
   byId('clear-details').hidden = true;
   if (status === 204) {
     clearResult.textContent = scope === 'restart'
-      ? '已清空两款应用的本地资料。页面会自动重连新桌面。'
+      ? '已清空两款浏览器和 Telegram 的本地资料。页面会自动重连新桌面。'
       : '已清空所选应用在这台 VPS 上的资料。';
   } else if (status === 409) {
     clearResult.textContent = '服务正忙，请稍后再试。';

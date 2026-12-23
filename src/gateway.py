@@ -17,9 +17,11 @@ NOVNC = Path("/usr/share/novnc")
 BROWSER = "/run/debian-chrome/clear.sock"
 TELEGRAM = "/run/debian-chrome-telegram/clear.sock"
 CLEAR_REQUESTS = {
+    # Older clients use "browser" for Chromium alone.
     "browser": ((BROWSER, b"clear\n"),),
+    "chrome": ((BROWSER, b"chrome\n"),),
     "telegram": ((TELEGRAM, b"clear\n"),),
-    "all": ((BROWSER, b"clear\n"), (TELEGRAM, b"clear\n")),
+    "all": ((BROWSER, b"both\n"), (TELEGRAM, b"clear\n")),
     "restart": ((TELEGRAM, b"clear\n"), (BROWSER, b"reset\n")),
 }
 
@@ -42,7 +44,7 @@ async def clear_profiles(scope):
                     writer.close()
                     await asyncio.wait_for(writer.wait_closed(), 1)
         except (OSError, ValueError) as error:
-            # A request for both profiles should still reach the other service.
+            # A request for all profiles should still reach the other service.
             if scope != "all":
                 raise
             failure = error

@@ -1,13 +1,26 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
+extension=()
+case ${1-chromium} in
+    chromium)
+        executable=chromium
+        state=/var/lib/debian-chrome-browser
+        temporary='temporary-browser'
+        extension=(--load-extension=/usr/local/lib/debian-chrome/extension) ;;
+    chrome)
+        executable=google-chrome-stable
+        state=/var/lib/debian-chrome-google
+        temporary='temporary-chrome' ;;
+    *) exit 1 ;;
+esac
 # Missing settings mean an upgrade from the original incognito-only browser.
 privacy=()
 if [[ ${CHROME_PERSIST:-no} == yes ]]; then
-    HOME=/var/lib/debian-chrome-browser
+    HOME=$state
     mkdir -p "$HOME/Downloads"
 else
-    HOME="$HOME/temporary-browser"
+    HOME="$HOME/$temporary"
     mkdir -p "$HOME"
     trap 'rm -rf -- "$HOME"' EXIT
     if [[ ${CHROME_PERSIST:-private} == private ]]; then privacy=(--incognito); fi
@@ -23,7 +36,7 @@ case "$UA" in
 esac
 ua_flags=()
 if [[ -n $platform ]]; then
-    version=$(chromium --version)
+    version=$("$executable" --version)
     [[ $version =~ ([0-9]+)\. ]]
     ua_flags=("--user-agent=Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36")
 fi
@@ -38,8 +51,8 @@ case "$WARP" in
     *) exit 1 ;;
 esac
 
-env -u NOTIFY_SOCKET chromium --lang=zh-CN --ozone-platform=x11 --gtk-version=3 \
-    --load-extension=/usr/local/lib/debian-chrome/extension \
+env -u NOTIFY_SOCKET "$executable" --lang=zh-CN --ozone-platform=x11 --gtk-version=3 \
+    "${extension[@]}" \
     --user-data-dir="$HOME/profile" "${ua_flags[@]}" "${network[@]}" \
     "${privacy[@]}" --start-maximized --no-first-run --no-default-browser-check \
     --disable-sync --disable-background-mode --disable-background-networking --disable-search-engine-choice-screen \

@@ -13,7 +13,11 @@ import profiles
 
 SERVICES = {"terminal": "/run/debian-chrome-terminal/open",
             "telegram": "/run/debian-chrome-telegram/open"}
-browser = None
+BROWSERS = {
+    "chromium": (profiles.BROWSER_STATE, "temporary-browser"),
+    "chrome": (Path("/var/lib/debian-chrome-google"), "temporary-chrome"),
+}
+browsers = {}
 browser_lock = threading.Lock()
 resetting = threading.Event()
 
@@ -21,12 +25,13 @@ resetting = threading.Event()
 def activate(app):
     # Restrict the search to managed windows, including those minimized to the panel.
     clients = subprocess.check_output(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"])
-    name = {"browser": b'"chromium"', "terminal": b'"dchrometerminal"', "telegram": b'telegram'}[app]
+    name = {"chromium": b'"chromium"', "chrome": b'"google-chrome"',
+            "terminal": b'"dchrometerminal"', "telegram": b'telegram'}[app]
     for xid in reversed(re.findall(rb"0x[0-9a-fA-F]+", clients)):
         info = subprocess.run(["xprop", "-id", xid, "WM_CLASS", "_NET_WM_WINDOW_TYPE", "_NET_WM_PID"],
                               stdout=subprocess.PIPE).stdout
-        if name in info.lower() and (app != "browser" or b"_NET_WM_WINDOW_TYPE_NORMAL" in info):
-            if app == "browser":
+        if name in info.lower() and (app not in BROWSERS or b"_NET_WM_WINDOW_TYPE_NORMAL" in info):
+            if app in BROWSERS:
                 pid = re.search(rb"_NET_WM_PID[^=]*= ([0-9]+)", info)
                 try:
                     if not pid or Path(f"/proc/{int(pid[1])}").stat().st_uid != os.getuid():
@@ -38,14 +43,15 @@ def activate(app):
 
 
 def launch(app):
-    global browser
     if resetting.is_set() or activate(app):
         return
-    if app == "browser":
+    if app in BROWSERS:
         if browser_lock.acquire(blocking=False):
             try:
+                browser = browsers.get(app)
                 if browser is None or browser.poll() is not None:
-                    browser = subprocess.Popen(["/bin/bash", LIB / "browser.sh"], start_new_session=True)
+                    browsers[app] = subprocess.Popen(["/bin/bash", LIB / "browser.sh", app],
+                                                     start_new_session=True)
             finally:
                 browser_lock.release()
     elif app in SERVICES:
@@ -60,30 +66,31 @@ def launch(app):
 
 
 def check_browser():
-    global browser
     if not browser_lock.acquire(blocking=False):
         return True
     try:
-        if browser is None or browser.poll() is None:
-            return True
-        code = browser.returncode
-        browser = None
+        exited = {app: child.returncode for app, child in browsers.items() if child.poll() is not None}
+        for app in exited:
+            del browsers[app]
     finally:
         browser_lock.release()
-    if code == 42:
-        desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
-    elif code:
-        desktop.warn("浏览器已退出。请点击桌面图标重新打开。")
+    for app, code in exited.items():
+        if code == 42:
+            desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
+        elif code:
+            name = "Google Chrome" if app == "chrome" else "Chromium"
+            desktop.warn(f"{name} 已退出。请点击桌面图标重新打开。")
     return True
 
 
-def clear_browser():
-    global browser
+def clear_browser(*apps):
     with browser_lock:
-        profiles.stop_group(browser)
-        browser = None
-        profiles.clear_contents(profiles.BROWSER_STATE)
-        profiles.clear_contents(Path.home() / "temporary-browser")
+        for app in apps:
+            state, temporary = BROWSERS[app]
+            profiles.stop_group(browsers.get(app))
+            browsers.pop(app, None)
+            profiles.clear_contents(state)
+            profiles.clear_contents(Path.home() / temporary)
 
 
 def restart_desktop():
@@ -104,5 +111,8 @@ def ready():
 
 if __name__ == "__main__":
     threading.Thread(target=profiles.serve, daemon=True,
-                     args=(Path("/run/debian-chrome"), clear_browser, restart_desktop)).start()
-    desktop.run(launch, ready, telegram=os.environ.get("TELEGRAM") == "yes")
+                     args=(Path("/run/debian-chrome"), lambda: clear_browser("chromium"), restart_desktop),
+                     kwargs={"chrome": lambda: clear_browser("chrome"),
+                             "both": lambda: clear_browser(*BROWSERS)}).start()
+    desktop.run(launch, ready, telegram=os.environ.get("TELEGRAM") == "yes",
+                browser=os.environ.get("DESKTOP_BROWSER", "chromium"))

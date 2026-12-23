@@ -174,15 +174,15 @@ verify same
 step='Linux UA'
 switch_ua linux 3
 
-step='native Chromium UA'
+step='native browser UA'
 switch_ua native 4
 step='desktop input method'
 nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
     --setuid="$(id -u dchrome)" -- fcitx5-remote --check >/dev/null
 pgrep -xu dchrome fcitx5 >/dev/null
 echo "PASS  $step"
-step='launch Chromium with native UA'
-# A fresh session opens the desktop. Start Chromium with its desktop icon.
+step='launch the first browser with native UA'
+# Chrome is the first icon when both are enabled.
 nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
     --setuid="$(id -u dchrome)" -- xdotool mousemove 72 54 click 1
 python3 -I - <<'PY'
@@ -192,12 +192,14 @@ import time
 
 uid = pwd.getpwnam("dchrome").pw_uid
 desktop = Path("desktop.conf")
-private = not desktop.exists() or "CHROME_PERSIST=private" in desktop.read_text(encoding="utf-8").splitlines()
+config = desktop.read_text(encoding="utf-8").splitlines() if desktop.exists() else []
+private = not desktop.exists() or "CHROME_PERSIST=private" in config
+executable = "chrome" if {"DESKTOP_BROWSER=chrome", "DESKTOP_BROWSER=both"}.intersection(config) else "chromium"
 for _ in range(80):
     browsers = []
     for process in Path("/proc").glob("[0-9]*"):
         try:
-            if process.stat().st_uid == uid and (process / "exe").resolve().name == "chromium":
+            if process.stat().st_uid == uid and (process / "exe").resolve().name == executable:
                 args = (process / "cmdline").read_bytes().split(b"\0")
                 if any(arg.startswith(b"--user-data-dir=") for arg in args) and not any(
                         arg.startswith(b"--type=") for arg in args):

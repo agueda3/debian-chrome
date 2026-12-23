@@ -62,7 +62,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             return response.status, await response.read()
 
     async def test_clear_scopes(self):
-        for scope in ("browser", "telegram", "all", "restart"):
+        for scope in ("browser", "chrome", "telegram", "all", "restart"):
             with self.subTest(scope=scope):
                 headers = self.clear_headers.copy()
                 if scope != "browser":
@@ -70,7 +70,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.request_clear(headers=headers, data=f'{{"scope":"{scope}"}}')
                 self.assertEqual(result, (204, b""))
         self.assertEqual(self.clear_profiles.await_args_list,
-                         [call("browser"), call("telegram"), call("all"), call("restart")])
+                         [call("browser"), call("chrome"), call("telegram"), call("all"), call("restart")])
 
     async def test_clear_cooldown_is_per_scope(self):
         with patch.object(gateway, "monotonic", return_value=10) as clock:
@@ -123,6 +123,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             b'{"scope":[]}', b'{"scope":{"scope":"browser"}}', b'{"scope":"other"}',
             b'{"scope":"../browser"}', b'{"scope":"browser;id"}', b'{"scope":"all","file":"/tmp"}',
             b'{"scope":"browser","scope":"all"}', b'{"scope":"telegram"}{}',
+            b'{"scope":"chrome","scope":"browser"}', b'{"scope":"both"}', b'{"scope":"reset"}',
         ):
             with self.subTest(data=data):
                 self.assertEqual((await self.request_clear(data=data))[0], 400)
@@ -342,8 +343,9 @@ class ProfileProtocolTests(unittest.IsolatedAsyncioTestCase):
         telegram = "/run/debian-chrome-telegram/clear.sock"
         for scope, requests in (
             ("browser", [(browser, b"clear\n")]),
+            ("chrome", [(browser, b"chrome\n")]),
             ("telegram", [(telegram, b"clear\n")]),
-            ("all", [(browser, b"clear\n"), (telegram, b"clear\n")]),
+            ("all", [(browser, b"both\n"), (telegram, b"clear\n")]),
             ("restart", [(telegram, b"clear\n"), (browser, b"reset\n")]),
         ):
             with self.subTest(scope=scope):
@@ -363,6 +365,15 @@ class ProfileProtocolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await gateway.clear_profiles("../../other")
         self.connect.assert_not_awaited()
+
+    async def test_unavailable_chrome_does_not_fall_back_to_chromium(self):
+        reader, writer = self.endpoint(b"")
+        self.connect.return_value = (reader, writer)
+        with self.assertRaises(OSError):
+            await gateway.clear_profiles("chrome")
+        self.connect.assert_awaited_once_with("/run/debian-chrome/clear.sock")
+        writer.write.assert_called_once_with(b"chrome\n")
+        writer.close.assert_called_once()
 
     async def test_bad_acknowledgement_closes_socket_without_restart(self):
         reader, writer = self.endpoint(b"error\n")

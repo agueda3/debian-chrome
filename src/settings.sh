@@ -2,7 +2,7 @@
 # Shared by installation and the local management command.
 declare -g defaults old_port ua port tls host warp cfg stage lib units
 sudo_rule=/etc/sudoers.d/debian-chrome-terminal
-declare -g chrome_persist telegram telegram_persist
+declare -g chrome_persist telegram telegram_persist browser
 declare -g access_path
 
 valid_access_path() {
@@ -30,20 +30,42 @@ save_access_path() {
 }
 
 load_desktop_config() {
-    # Existing installations predate this file and used incognito Chromium.
+    # Before browser selection all desktops used Chromium, even with desktop.conf.
+    DESKTOP_BROWSER=chromium
     CHROME_PERSIST=private TELEGRAM=no TELEGRAM_PERSIST=yes
     if [[ -f $cfg/desktop.conf ]]; then
         # shellcheck source=/dev/null
         source "$cfg/desktop.conf"
     fi
+    case $DESKTOP_BROWSER in
+        chrome|chromium|both) browser=$DESKTOP_BROWSER ;;
+        *) fail '浏览器设置无效，请检查 desktop.conf。' ;;
+    esac
     chrome_persist=$CHROME_PERSIST telegram=$TELEGRAM telegram_persist=$TELEGRAM_PERSIST
 }
 
 save_desktop_config() {
-    printf 'CHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
-        "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
+    printf 'DESKTOP_BROWSER=%s\nCHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
+        "$browser" "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
     chmod 600 "$cfg/desktop.conf.new"
     mv -f "$cfg/desktop.conf.new" "$cfg/desktop.conf"
+}
+
+browser_label() {
+    case $1 in
+        chrome) echo 'Google Chrome' ;;
+        chromium) echo 'Chromium' ;;
+        both) echo 'Google Chrome + Chromium' ;;
+    esac
+}
+
+browser_choice() {
+    case ${1,,} in
+        1|chrome) browser=chrome ;;
+        2|chromium) browser=chromium ;;
+        3|both) browser=both ;;
+        *) return 1 ;;
+    esac
 }
 
 install_telegram() {

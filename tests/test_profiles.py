@@ -82,9 +82,10 @@ class ProfileTests(unittest.TestCase):
 
 
 class ProfileSocketTests(unittest.TestCase):
-    def request(self, command, uid=1234, *, allow_reset=True, failure=None):
+    def request(self, command, uid=1234, *, dual=False, allow_reset=True, failure=None):
         events = Mock()
-        events.clear.side_effect = failure
+        events.clear.side_effect = events.chrome.side_effect = events.both.side_effect = failure
+        options = {"chrome": events.chrome, "both": events.both} if dual else {}
         client = MagicMock()
         client.getsockopt.return_value = struct.pack("3i", 42, uid, 5678)
         client.makefile.return_value = io.BytesIO(command)
@@ -98,7 +99,7 @@ class ProfileSocketTests(unittest.TestCase):
             server.bind.side_effect = lambda address: path.touch()
             server.accept.side_effect = [(client, None), StopIteration]
             with self.assertRaises(StopIteration):
-                profiles.serve(Path(tmp), events.clear, events.reset if allow_reset else None)
+                profiles.serve(Path(tmp), events.clear, events.reset if allow_reset else None, **options)
             users.getpwnam.assert_called_once_with("dchrome-web")
             sockets.socket.assert_called_once_with(sockets.AF_UNIX, sockets.SOCK_STREAM)
             server.bind.assert_called_once_with(str(path))
@@ -109,16 +110,31 @@ class ProfileSocketTests(unittest.TestCase):
     def test_clear_and_reset_order(self):
         self.assertEqual(self.request(b"clear\n"), [call.clear(), call.reply(b"ok\n")])
         self.assertEqual(self.request(b"reset\n"), [call.clear(), call.reply(b"ok\n"), call.reset()])
-        self.assertEqual(self.request(b"reset\n", allow_reset=False), [])
+
+    def test_dual_browser_commands_are_independent(self):
+        for command, expected in ((b"clear\n", call.clear()), (b"chrome\n", call.chrome()),
+                                  (b"both\n", call.both())):
+            with self.subTest(command=command):
+                self.assertEqual(self.request(command, dual=True), [expected, call.reply(b"ok\n")])
+        self.assertEqual(self.request(b"reset\n", dual=True), [call.both(), call.reply(b"ok\n"), call.reset()])
+
+    def test_telegram_rejects_browser_only_commands(self):
+        for command in (b"chrome\n", b"both\n", b"reset\n"):
+            with self.subTest(command=command):
+                self.assertEqual(self.request(command, allow_reset=False), [])
+        self.assertEqual(self.request(b"clear\n", allow_reset=False), [call.clear(), call.reply(b"ok\n")])
 
     def test_reject_other_users_and_unrecognized_requests(self):
         for uid in (0, 1235):
-            for command in (b"clear\n", b"reset\n"):
+            for command in (b"clear\n", b"chrome\n", b"both\n", b"reset\n"):
                 with self.subTest(uid=uid, command=command):
-                    self.assertEqual(self.request(command, uid), [])
-        for command in (b"", b"clear", b"CLEAR\n", b"clear /tmp\n", b"reset!\n", b"all\n"):
+                    self.assertEqual(self.request(command, uid, dual=True), [])
+        for command in (b"", b"clear", b"CLEAR\n", b"clear /tmp\n", b"reset!\n", b"all\n",
+                        b"chrome", b"chrome!\n", b"both \n"):
             with self.subTest(command=command):
-                self.assertEqual(self.request(command), [])
+                self.assertEqual(self.request(command, dual=True), [])
 
     def test_failed_clear_neither_acknowledges_nor_restarts(self):
         self.assertEqual(self.request(b"reset\n", failure=OSError()), [call.clear()])
+        self.assertEqual(self.request(b"reset\n", dual=True, failure=OSError()), [call.both()])
+        self.assertEqual(self.request(b"chrome\n", dual=True, failure=OSError()), [call.chrome()])

@@ -8,7 +8,7 @@ FILES = (
     "src/terminal.service", "src/terminal.sh", "src/telegram.service", "src/telegram.sh",
     "src/guard.py", "src/gateway.py", "src/check.py", "src/profiles.py", "src/pinyin.sh",
     "extension/manifest.json", "extension/translate.js",
-    "src/update.sh", "src/fetch.py",
+    "src/update.sh", "src/fetch.py", "src/browsers.sh",
     "src/manage.sh", "src/settings.sh", "src/session.service", "src/gateway.service", "src/warp.sh",
     "web/index.html", "web/style.css", "web/client.js",
 )

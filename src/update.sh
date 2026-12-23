@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sourced under the install lock. Only add an access path when migrating old installs.
-declare -g cfg lib bin units stage work switching documents
+declare -g cfg lib bin units stage work switching documents google_state browser
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
@@ -8,6 +8,7 @@ added_terminal=no
 added_telegram=no
 added_path=no
 added_documents=no
+added_google=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -47,6 +48,7 @@ finish_update() {
                 remove_empty_state /var/lib/debian-chrome-telegram
             fi
             if [[ $added_documents == yes ]]; then remove_empty_state "$documents"; fi
+            if [[ $added_google == yes ]]; then remove_empty_state "$google_state"; fi
             systemctl daemon-reload || restored=no
         fi
         if ((${#active[@]})); then
@@ -92,7 +94,7 @@ update_installation() {
         [[ -s $cfg/cert.pem && -s $cfg/key.pem ]] || fail '证书或密钥缺失，已取消更新。'
         scheme=https
     fi
-    check_documents
+    check_state_directories
     # Keep the replacement and old program on the same filesystem for renames.
     umask 077
     work=$(mktemp -d "$lib.update.XXXXXXXX")
@@ -117,6 +119,7 @@ update_installation() {
     WARP="$warp" python3 -I "$stage/guard.py" check
     check_terminal_account
     install_desktop_dependencies
+    ensure_browsers "$browser"
     lib="$work/new" install_editor_locale
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
@@ -149,6 +152,7 @@ update_installation() {
     systemctl daemon-reload
     if ((${#active[@]})); then
         if [[ ! -e $documents && ! -L $documents ]]; then added_documents=yes; fi
+        if [[ ! -e $google_state && ! -L $google_state ]]; then added_google=yes; fi
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
         terminal_ready

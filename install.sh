@@ -12,10 +12,11 @@ lib=/usr/local/lib/debian-chrome
 bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 documents=/var/lib/debian-chrome-documents
+google_state=/var/lib/debian-chrome-google
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
 terminal_admin=no
-chrome_persist='' telegram='' telegram_persist=''
+browser='' chrome_persist='' telegram='' telegram_persist=''
 access_path=''
 desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
                   fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
@@ -35,11 +36,12 @@ Debian 13 虚拟桌面
   sudo bash install.sh --update-menu    更新管理菜单及必要脚本，不重启服务
   sudo bash install.sh --defaults [--ua windows|macos|linux|native] [--port random|1-65535]
                        [--ssl yes|no] [--warp yes|no] [--host 公网IP]
+                       [--browser chrome|chromium|both]
                        [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
                        [--path random|自定义目录]
-未指定的选项将交互询问。--defaults 使用原生 Chromium、随机端口、HTTPS，关闭 WARP。
+未指定的选项将交互询问。--defaults 使用 Google Chrome、原生 UA、随机端口和 HTTPS，关闭 WARP。
 终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
-新安装默认保留 Chromium 资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
+新安装默认保留浏览器资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
 全新安装或重装会设置新密码。交互时留空或使用 --defaults 将自动生成随机密码。
@@ -52,7 +54,7 @@ parse_args() {
         case "$1" in
             --defaults) defaults=yes ;;
             --accept-warp-terms) warp_terms=yes ;;
-            --ua|--port|--ssl|--host|--warp|--chrome-persist|--telegram|--telegram-persist|--path)
+            --ua|--port|--ssl|--host|--warp|--browser|--chrome-persist|--telegram|--telegram-persist|--path)
                 [[ -n ${2:-} ]] || fail "$1 需要一个值"
                 case "$1" in
                     --ua) ua=$2 ;;
@@ -61,6 +63,7 @@ parse_args() {
                     --warp) warp=$2 ;;
                     --host) host=$2 ;;
                     --path) access_path=$2 ;;
+                    --browser) browser=$2 ;;
                     --chrome-persist) chrome_persist=$2 ;;
                     --telegram) telegram=$2 ;;
                     --telegram-persist) telegram_persist=$2 ;;
@@ -84,7 +87,7 @@ choose_settings() {
     if [[ -z $ua && $defaults == no ]]; then manual=yes; fi
     while :; do
         if [[ $manual == yes ]]; then
-            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [4]：'
+            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生（跟随浏览器）\n请选择浏览器 UA [4]：'
             ua=$reply
         fi
         case ${ua,,} in
@@ -180,8 +183,29 @@ choose_app_option() {
     esac
 }
 
+choose_browser() {
+    local reply default=1 arch
+    arch=$(dpkg --print-architecture)
+    if [[ $arch != amd64 && $arch != arm64 ]]; then
+        echo "Google Chrome 暂不支持 $arch，将默认选择 Chromium。"
+        default=2
+    fi
+    if [[ -n $browser || $defaults == yes ]]; then
+        browser_choice "${browser:-$default}" || fail '无效的 --browser，请选 chrome、chromium 或 both。'
+    else
+        while :; do
+            echo '1) Google Chrome 官方稳定版    2) Chromium    3) 同时安装两个'
+            prompt "选择桌面浏览器 [$default]："
+            if browser_choice "${reply:-$default}"; then break; fi
+            echo '请输入 1 到 3。'
+        done
+    fi
+    [[ $default == 1 || $browser == chromium ]] || fail '当前架构请使用 --browser chromium。'
+}
+
 choose_applications() {
-    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留 Chromium 登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
+    choose_browser
+    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留浏览器登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
     telegram=$(choose_app_option "$telegram" no '安装 Telegram Desktop？[y/N]：')
     if [[ $telegram == yes ]]; then
         telegram_persist=$(choose_app_option "$telegram_persist" yes '在 VPS 保留 Telegram 登录和缓存？[Y/n]：')
@@ -212,10 +236,11 @@ install_packages() {
     if [[ $warp == yes ]]; then extra+=(curl); fi
     apt-get -o Acquire::Retries=3 update
     apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y --no-install-recommends \
-        ca-certificates chromium chromium-l10n chromium-sandbox dbus-daemon \
+        ca-certificates dbus-daemon \
         fonts-liberation fonts-noto-cjk fonts-noto-color-emoji iproute2 nftables \
         novnc openbox openssl python3 python3-aiohttp tigervnc-standalone-server \
         util-linux x11-utils xauth "${desktop_packages[@]}" "${extra[@]}"
+    ensure_browsers "$browser"
 }
 
 install_desktop_dependencies() {
@@ -245,15 +270,21 @@ install_editor_locale() {
     fi
 }
 
-check_documents() {
+check_state_directory() {
+    local directory=$1 name=$2
     # systemd can change ownership recursively when adopting a StateDirectory.
-    if [[ ! -e $documents && ! -L $documents ]]; then return; fi
-    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $documents || -L $documents ||
-          $(stat -c '%U:%G' -- "$documents") != dchrome:dchrome ]] ||
-        ! grep -Fxq 'StateDirectory=debian-chrome-documents' "$lib/session.service" ||
-        mountpoint -q -- "$documents"; then
-        fail "无法确认桌面文本文档目录归属，请先检查 $documents。"
+    if [[ ! -e $directory && ! -L $directory ]]; then return; fi
+    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $directory || -L $directory ||
+          $(stat -c '%U:%G' -- "$directory") != dchrome:dchrome ]] ||
+        ! grep -Fxq "StateDirectory=$name" "$lib/session.service" ||
+        mountpoint -q -- "$directory"; then
+        fail "无法确认资料目录归属，请先检查 $directory。"
     fi
+}
+
+check_state_directories() {
+    check_state_directory "$documents" debian-chrome-documents
+    check_state_directory "$google_state" debian-chrome-google
 }
 
 check_terminal_account() {
@@ -321,7 +352,7 @@ unpack_files() {
 set -euo pipefail
 umask 077
 
-# The desktop and Chromium share one private input-method bus. Only the
+# The desktop and browsers share one private input-method bus. Only the
 # desktop signals readiness, after X11 and the launchers are in place.
 if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
     exec env -u NOTIFY_SOCKET DESKTOP_NOTIFY_SOCKET="$NOTIFY_SOCKET" \
@@ -382,6 +413,7 @@ cat > "$HOME/rc.xml" <<'XML'
   </mouse>
   <applications>
     <application class="Chromium" type="normal"><decor>no</decor><maximized>yes</maximized></application>
+    <application class="Google-chrome" type="normal"><decor>no</decor><maximized>yes</maximized></application>
   </applications>
 </openbox_config>
 XML
@@ -593,7 +625,7 @@ def warn(text):
     dialog.show_all()
 
 
-def run(launch, ready, telegram=False):
+def run(launch, ready, telegram=False, browser="chromium"):
     window = Gtk.Window(title="Debian 13")
     window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
     window.set_decorated(False)
@@ -608,10 +640,12 @@ def run(launch, ready, telegram=False):
     layout.add(wallpaper)
 
     model = Gtk.ListStore(str, GdkPixbuf.Pixbuf, str, str)
-    apps = [
-        ("browser", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"),
-        ("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"),
-    ]
+    apps = []
+    if browser in ("chrome", "both"):
+        apps.append(("chrome", "Google Chrome", Path("/opt/google/chrome/product_logo_48.png")))
+    if browser in ("chromium", "both"):
+        apps.append(("chromium", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"))
+    apps.append(("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))
@@ -747,7 +781,11 @@ import profiles
 
 SERVICES = {"terminal": "/run/debian-chrome-terminal/open",
             "telegram": "/run/debian-chrome-telegram/open"}
-browser = None
+BROWSERS = {
+    "chromium": (profiles.BROWSER_STATE, "temporary-browser"),
+    "chrome": (Path("/var/lib/debian-chrome-google"), "temporary-chrome"),
+}
+browsers = {}
 browser_lock = threading.Lock()
 resetting = threading.Event()
 
@@ -755,12 +793,13 @@ resetting = threading.Event()
 def activate(app):
     # Restrict the search to managed windows, including those minimized to the panel.
     clients = subprocess.check_output(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"])
-    name = {"browser": b'"chromium"', "terminal": b'"dchrometerminal"', "telegram": b'telegram'}[app]
+    name = {"chromium": b'"chromium"', "chrome": b'"google-chrome"',
+            "terminal": b'"dchrometerminal"', "telegram": b'telegram'}[app]
     for xid in reversed(re.findall(rb"0x[0-9a-fA-F]+", clients)):
         info = subprocess.run(["xprop", "-id", xid, "WM_CLASS", "_NET_WM_WINDOW_TYPE", "_NET_WM_PID"],
                               stdout=subprocess.PIPE).stdout
-        if name in info.lower() and (app != "browser" or b"_NET_WM_WINDOW_TYPE_NORMAL" in info):
-            if app == "browser":
+        if name in info.lower() and (app not in BROWSERS or b"_NET_WM_WINDOW_TYPE_NORMAL" in info):
+            if app in BROWSERS:
                 pid = re.search(rb"_NET_WM_PID[^=]*= ([0-9]+)", info)
                 try:
                     if not pid or Path(f"/proc/{int(pid[1])}").stat().st_uid != os.getuid():
@@ -772,14 +811,15 @@ def activate(app):
 
 
 def launch(app):
-    global browser
     if resetting.is_set() or activate(app):
         return
-    if app == "browser":
+    if app in BROWSERS:
         if browser_lock.acquire(blocking=False):
             try:
+                browser = browsers.get(app)
                 if browser is None or browser.poll() is not None:
-                    browser = subprocess.Popen(["/bin/bash", LIB / "browser.sh"], start_new_session=True)
+                    browsers[app] = subprocess.Popen(["/bin/bash", LIB / "browser.sh", app],
+                                                     start_new_session=True)
             finally:
                 browser_lock.release()
     elif app in SERVICES:
@@ -794,30 +834,31 @@ def launch(app):
 
 
 def check_browser():
-    global browser
     if not browser_lock.acquire(blocking=False):
         return True
     try:
-        if browser is None or browser.poll() is None:
-            return True
-        code = browser.returncode
-        browser = None
+        exited = {app: child.returncode for app, child in browsers.items() if child.poll() is not None}
+        for app in exited:
+            del browsers[app]
     finally:
         browser_lock.release()
-    if code == 42:
-        desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
-    elif code:
-        desktop.warn("浏览器已退出。请点击桌面图标重新打开。")
+    for app, code in exited.items():
+        if code == 42:
+            desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
+        elif code:
+            name = "Google Chrome" if app == "chrome" else "Chromium"
+            desktop.warn(f"{name} 已退出。请点击桌面图标重新打开。")
     return True
 
 
-def clear_browser():
-    global browser
+def clear_browser(*apps):
     with browser_lock:
-        profiles.stop_group(browser)
-        browser = None
-        profiles.clear_contents(profiles.BROWSER_STATE)
-        profiles.clear_contents(Path.home() / "temporary-browser")
+        for app in apps:
+            state, temporary = BROWSERS[app]
+            profiles.stop_group(browsers.get(app))
+            browsers.pop(app, None)
+            profiles.clear_contents(state)
+            profiles.clear_contents(Path.home() / temporary)
 
 
 def restart_desktop():
@@ -838,20 +879,36 @@ def ready():
 
 if __name__ == "__main__":
     threading.Thread(target=profiles.serve, daemon=True,
-                     args=(Path("/run/debian-chrome"), clear_browser, restart_desktop)).start()
-    desktop.run(launch, ready, telegram=os.environ.get("TELEGRAM") == "yes")
+                     args=(Path("/run/debian-chrome"), lambda: clear_browser("chromium"), restart_desktop),
+                     kwargs={"chrome": lambda: clear_browser("chrome"),
+                             "both": lambda: clear_browser(*BROWSERS)}).start()
+    desktop.run(launch, ready, telegram=os.environ.get("TELEGRAM") == "yes",
+                browser=os.environ.get("DESKTOP_BROWSER", "chromium"))
 DCHROME_LAUNCHER_PY
     cat > "$stage/browser.sh" <<'DCHROME_BROWSER_SH'
 #!/bin/bash
 set -euo pipefail
 umask 077
+extension=()
+case ${1-chromium} in
+    chromium)
+        executable=chromium
+        state=/var/lib/debian-chrome-browser
+        temporary='temporary-browser'
+        extension=(--load-extension=/usr/local/lib/debian-chrome/extension) ;;
+    chrome)
+        executable=google-chrome-stable
+        state=/var/lib/debian-chrome-google
+        temporary='temporary-chrome' ;;
+    *) exit 1 ;;
+esac
 # Missing settings mean an upgrade from the original incognito-only browser.
 privacy=()
 if [[ ${CHROME_PERSIST:-no} == yes ]]; then
-    HOME=/var/lib/debian-chrome-browser
+    HOME=$state
     mkdir -p "$HOME/Downloads"
 else
-    HOME="$HOME/temporary-browser"
+    HOME="$HOME/$temporary"
     mkdir -p "$HOME"
     trap 'rm -rf -- "$HOME"' EXIT
     if [[ ${CHROME_PERSIST:-private} == private ]]; then privacy=(--incognito); fi
@@ -867,7 +924,7 @@ case "$UA" in
 esac
 ua_flags=()
 if [[ -n $platform ]]; then
-    version=$(chromium --version)
+    version=$("$executable" --version)
     [[ $version =~ ([0-9]+)\. ]]
     ua_flags=("--user-agent=Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36")
 fi
@@ -882,8 +939,8 @@ case "$WARP" in
     *) exit 1 ;;
 esac
 
-env -u NOTIFY_SOCKET chromium --lang=zh-CN --ozone-platform=x11 --gtk-version=3 \
-    --load-extension=/usr/local/lib/debian-chrome/extension \
+env -u NOTIFY_SOCKET "$executable" --lang=zh-CN --ozone-platform=x11 --gtk-version=3 \
+    "${extension[@]}" \
     --user-data-dir="$HOME/profile" "${ua_flags[@]}" "${network[@]}" \
     "${privacy[@]}" --start-maximized --no-first-run --no-default-browser-check \
     --disable-sync --disable-background-mode --disable-background-networking --disable-search-engine-choice-screen \
@@ -1186,9 +1243,11 @@ NOVNC = Path("/usr/share/novnc")
 BROWSER = "/run/debian-chrome/clear.sock"
 TELEGRAM = "/run/debian-chrome-telegram/clear.sock"
 CLEAR_REQUESTS = {
+    # Older clients use "browser" for Chromium alone.
     "browser": ((BROWSER, b"clear\n"),),
+    "chrome": ((BROWSER, b"chrome\n"),),
     "telegram": ((TELEGRAM, b"clear\n"),),
-    "all": ((BROWSER, b"clear\n"), (TELEGRAM, b"clear\n")),
+    "all": ((BROWSER, b"both\n"), (TELEGRAM, b"clear\n")),
     "restart": ((TELEGRAM, b"clear\n"), (BROWSER, b"reset\n")),
 }
 
@@ -1211,7 +1270,7 @@ async def clear_profiles(scope):
                     writer.close()
                     await asyncio.wait_for(writer.wait_closed(), 1)
         except (OSError, ValueError) as error:
-            # A request for both profiles should still reach the other service.
+            # A request for all profiles should still reach the other service.
             if scope != "all":
                 raise
             failure = error
@@ -1488,8 +1547,12 @@ def stop_group(child, graceful=False):
     child.wait(timeout=3)
 
 
-def serve(directory, clear, reset=None):
+def serve(directory, clear, reset=None, *, chrome=None, both=None):
     """Only allow local cleanup and optional desktop restart. No filenames or shell input."""
+    callbacks = {b"clear\n": clear, b"chrome\n": chrome, b"both\n": both}
+    if reset is not None:
+        # A legacy single-browser service has no separate Chrome profile.
+        callbacks[b"reset\n"] = clear if chrome is None and both is None else both
     gateway = pwd.getpwnam("dchrome-web").pw_uid
     path = directory / "clear.sock"
     path.unlink(missing_ok=True)
@@ -1508,9 +1571,10 @@ def serve(directory, clear, reset=None):
                         continue
                     with client.makefile("rb") as stream:
                         command = stream.readline(7)
-                    if command != b"clear\n" and not (command == b"reset\n" and reset):
+                    cleanup = callbacks.get(command)
+                    if cleanup is None:
                         continue
-                    clear()
+                    cleanup()
                     client.sendall(b"ok\n")
                     if command == b"reset\n":
                         reset()
@@ -1665,7 +1729,7 @@ DCHROME_EXTENSION_TRANSLATE_JS
     cat > "$stage/update.sh" <<'DCHROME_UPDATE_SH'
 #!/bin/bash
 # Sourced under the install lock. Only add an access path when migrating old installs.
-declare -g cfg lib bin units stage work switching documents
+declare -g cfg lib bin units stage work switching documents google_state browser
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
@@ -1673,6 +1737,7 @@ added_terminal=no
 added_telegram=no
 added_path=no
 added_documents=no
+added_google=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -1712,6 +1777,7 @@ finish_update() {
                 remove_empty_state /var/lib/debian-chrome-telegram
             fi
             if [[ $added_documents == yes ]]; then remove_empty_state "$documents"; fi
+            if [[ $added_google == yes ]]; then remove_empty_state "$google_state"; fi
             systemctl daemon-reload || restored=no
         fi
         if ((${#active[@]})); then
@@ -1757,7 +1823,7 @@ update_installation() {
         [[ -s $cfg/cert.pem && -s $cfg/key.pem ]] || fail '证书或密钥缺失，已取消更新。'
         scheme=https
     fi
-    check_documents
+    check_state_directories
     # Keep the replacement and old program on the same filesystem for renames.
     umask 077
     work=$(mktemp -d "$lib.update.XXXXXXXX")
@@ -1782,6 +1848,7 @@ update_installation() {
     WARP="$warp" python3 -I "$stage/guard.py" check
     check_terminal_account
     install_desktop_dependencies
+    ensure_browsers "$browser"
     lib="$work/new" install_editor_locale
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
@@ -1814,6 +1881,7 @@ update_installation() {
     systemctl daemon-reload
     if ((${#active[@]})); then
         if [[ ! -e $documents && ! -L $documents ]]; then added_documents=yes; fi
+        if [[ ! -e $google_state && ! -L $google_state ]]; then added_google=yes; fi
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
         terminal_ready
@@ -1924,6 +1992,111 @@ def main(args):
 if __name__ == "__main__":
     main(sys.argv[1:])
 DCHROME_FETCH_PY
+    cat > "$stage/browsers.sh" <<'DCHROME_BROWSERS_SH'
+#!/bin/bash
+# Included in the installer and the management command.
+browser_package_installed() {
+    [[ $(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || :) == installed ]]
+}
+
+download_google_chrome() {
+    local dir=$1 arch=$2 primary info filename sha
+    local repo=https://dl.google.com/linux/chrome/deb
+    local -a fetch=(curl -qfsSL --proto '=https' --retry 3 --connect-timeout 20)
+    local -a isolated=(-o "Dir::Etc::sourcelist=$dir/google.sources" -o Dir::Etc::sourceparts=-
+        -o "Dir::State::lists=$dir/lists" -o "Dir::State::status=$dir/status"
+        -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Retries=3)
+
+    # Only the Google Linux primary is trusted. Its signing subkeys rotate.
+    # https://www.google.com/linuxrepositories/
+    mkdir -m 700 "$dir/gnupg" || fail '无法创建临时密钥目录。'
+    "${fetch[@]}" https://dl.google.com/linux/linux_signing_key.pub -o "$dir/google.asc" ||
+        fail '无法下载 Google 软件签名公钥。'
+    primary=$(gpg --batch --no-options --no-autostart --homedir "$dir/gnupg" \
+        --with-colons --show-keys "$dir/google.asc" |
+        awk -F: '$1 == "pub" {primary=1} primary && $1 == "fpr" {print $10; primary=0}') ||
+        fail '无法读取 Google 软件签名公钥。'
+    [[ $primary == EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 ]] ||
+        fail 'Google 软件签名公钥指纹不匹配，已取消安装。'
+
+    # Let APT verify the signed index using its normal sandbox and key policy.
+    # Never add this temporary source or key to the system trust store.
+    if ! mkdir "$dir/lists" || ! touch "$dir/status"; then fail '无法创建临时 APT 目录。'; fi
+    printf '%s\n' 'Types: deb' "URIs: $repo/" 'Suites: stable' 'Components: main' \
+        "Architectures: $arch" "Signed-By: $dir/google.asc" > "$dir/google.sources" ||
+        fail '无法配置临时 Google 软件源。'
+    apt-get "${isolated[@]}" update --error-on=any || fail 'Google Chrome 软件源验证失败。'
+    info=$(apt-cache "${isolated[@]}" --no-all-versions show google-chrome-stable) ||
+        fail 'Google 软件源中没有适用的稳定版 Chrome。'
+    filename=$(awk '$1 == "Filename:" {print $2}' <<< "$info")
+    sha=$(awk '$1 == "SHA256:" {print $2}' <<< "$info")
+    [[ $filename =~ ^pool/main/g/google-chrome-stable/google-chrome-stable_[0-9.-]+_${arch}\.deb$ &&
+       $sha =~ ^[a-f0-9]{64}$ ]] || fail 'Google Chrome 软件包索引无效。'
+    "${fetch[@]}" "$repo/$filename" -o "$dir/chrome.deb" || fail '下载 Google Chrome 失败。'
+    printf '%s  %s\n' "$sha" "$dir/chrome.deb" | sha256sum --check --status - ||
+        fail 'Google Chrome 软件包完整性校验失败。'
+}
+
+ensure_browsers() (
+    local chrome=no chromium=no arch dir pkg
+    local -a packages=() tools=() repair=()
+    local -a install_cmd=(apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3
+        install -y --no-install-recommends --no-remove)
+    case ${1:-} in
+        chrome) chrome=yes ;;
+        chromium) chromium=yes ;;
+        both) chrome=yes chromium=yes ;;
+        *) fail '浏览器只支持 chrome、chromium 或 both。' ;;
+    esac
+
+    if [[ $chromium == yes ]]; then
+        for pkg in chromium chromium-l10n chromium-sandbox; do
+            if ! browser_package_installed "$pkg"; then packages+=("$pkg")
+            elif [[ $pkg == chromium && ! -x /usr/bin/chromium ]]; then
+                packages+=(chromium)
+                repair=(--reinstall)
+            fi
+        done
+    fi
+    if [[ $chrome == yes ]] && browser_package_installed google-chrome-stable; then
+        if [[ -x /usr/bin/google-chrome-stable ]]; then chrome=no
+        else repair=(--reinstall); fi
+    fi
+    if [[ $chrome == no && ${#packages[@]} == 0 ]]; then return 0; fi
+
+    # Keep the caller's umask and EXIT trap intact. The _apt user needs to
+    # traverse the temporary directory and read the key and local package.
+    umask 022
+    export DEBIAN_FRONTEND=noninteractive
+    if [[ $chrome == yes ]]; then
+        arch=$(dpkg --print-architecture)
+        case $arch in
+            amd64|arm64) ;;
+            *) fail 'Google Chrome 仅支持 amd64 和 arm64，请选择 Chromium。' ;;
+        esac
+        for pkg in curl ca-certificates gpg; do
+            if ! browser_package_installed "$pkg"; then tools+=("$pkg"); fi
+        done
+    fi
+    apt-get -o Acquire::Retries=3 update || fail '无法更新系统软件源。'
+    if [[ $chrome == yes ]]; then
+        if ((${#tools[@]})); then
+            "${install_cmd[@]}" "${tools[@]}" || fail '无法安装 Google Chrome 下载和验证工具。'
+        fi
+        dir=$(mktemp -d /var/tmp/debian-chrome-apt.XXXXXXXX) || fail '无法创建临时下载目录。'
+        trap 'rm -rf -- "${dir:?}"' EXIT
+        chmod 755 "$dir" || fail '无法设置临时下载目录权限。'
+        download_google_chrome "$dir" "$arch"
+        # The official package maintains its own Signed-By source for updates.
+        packages+=("$dir/chrome.deb")
+    fi
+    "${install_cmd[@]}" "${repair[@]}" "${packages[@]}" || fail '无法安装所选浏览器。'
+    if [[ $chrome == yes && ! -x /usr/bin/google-chrome-stable ]] ||
+        [[ $chromium == yes && ! -x /usr/bin/chromium ]]; then
+        fail '安装后找不到浏览器程序。'
+    fi
+)
+DCHROME_BROWSERS_SH
     cat > "$stage/manage.sh" <<'DCHROME_MANAGE_SH'
 #!/bin/bash
 set -euo pipefail
@@ -1979,6 +2152,7 @@ show_endpoint() {
 show_info() {
     show_endpoint
     printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
+    printf '浏览器  %s\n' "$(browser_label "$browser")"
     if [[ -e $sudo_rule ]]; then echo '终端免密 sudo su 已开启，登录桌面即可获得 root 权限。'
     else echo '终端免密 sudo su 已关闭。'; fi
 }
@@ -2014,7 +2188,7 @@ menu() {
             windows) platform=Windows ;;
             macos) platform=macOS ;;
             linux) platform=Linux ;;
-            native) platform='原生 Chromium' ;;
+            native) platform='原生（跟随浏览器）' ;;
             *) platform=$ua ;;
         esac
         ssl_label=关闭 warp_label=关闭
@@ -2043,8 +2217,9 @@ menu() {
             if [[ $telegram_persist == yes ]]; then telegram_label=保留登录; fi
         fi
         printf ' 12  终端免密 sudo su [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
-        printf ' 14  Chromium 资料    [%s]\n 15  修改访问目录\n  0  退出\n\n' "$storage"
-        read -rp '请选择 [0-15]：' choice || return 0
+        printf ' 14  浏览器资料       [%s]\n 15  修改访问目录\n' "$storage"
+        printf ' 16  安装或切换浏览器 [%s]\n  0  退出\n\n' "$(browser_label "$browser")"
+        read -rp '请选择 [0-16]：' choice || return 0
         case "$choice" in
             1) cmd=ua ;;
             2) cmd=port ;;
@@ -2065,8 +2240,9 @@ menu() {
             13) cmd=telegram ;;
             14) cmd=storage ;;
             15) cmd=path ;;
+            16) cmd=browser ;;
             0|q|Q) return 0 ;;
-            *) echo '请输入 0 到 15。'; continue ;;
+            *) echo '请输入 0 到 16。'; continue ;;
         esac
         # Run one action per process so cancellation or a failed change returns here.
         if [[ $cmd == stop || $cmd == restart ]]; then
@@ -2080,6 +2256,25 @@ menu() {
 select_change() {
     local reply
     case "$1" in
+        browser)
+            [[ -f $lib/browsers.sh ]] || fail '请先在菜单选择 10 完成桌面升级。'
+            # shellcheck source=src/browsers.sh
+            source "$lib/browsers.sh"
+            printf '当前显示  %s\n' "$(browser_label "$browser")"
+            echo '  1  Google Chrome 官方稳定版'
+            echo '  2  Chromium'
+            echo '  3  同时安装并显示两个浏览器'
+            echo '切换只安装缺少的软件，保留另一款浏览器和已保存的资料。UA、WARP 和资料保留方式共用。'
+            read -rp '请选择 [0 返回]：' reply || exit 0
+            case $reply in ''|0) exit 0 ;; esac
+            browser_choice "$reply" || fail '无效的浏览器选项。'
+            if [[ $browser == "$DESKTOP_BROWSER" ]]; then
+                ensure_browsers "$browser"
+                echo '浏览器选择未改变。'
+                exit 0
+            fi
+            confirm "切换到 $(browser_label "$browser") 会重启桌面并清空临时会话。请先保存工作，继续吗？"
+            ensure_browsers "$browser" ;;
         path)
             [[ -f access-path ]] || fail '请先在菜单选择 10 完成升级。'
             read -rp '输入新访问目录 [回车随机]：' reply || exit 0
@@ -2111,7 +2306,7 @@ select_change() {
             confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？'
             if [[ $1 == telegram && $telegram == yes ]]; then install_telegram; fi ;;
         ua)
-            read -rp '1 Windows  2 macOS  3 Linux  4 原生 Chromium（不覆盖 UA）  0 返回：' reply || exit 0
+            read -rp '1 Windows  2 macOS  3 Linux  4 原生（跟随浏览器）  0 返回：' reply || exit 0
             case ${reply,,} in
                 1|windows) ua=windows ;;
                 2|macos) ua=macos ;;
@@ -2200,7 +2395,7 @@ restore_on_exit() {
 apply_change() {
     local action=$1
     target=$service
-    case $action in ua|warp|telegram|storage) target=$session ;; esac
+    case $action in ua|warp|telegram|storage|browser) target=$session ;; esac
     running=no
     if systemctl is-active --quiet "$target" || systemctl is-active --quiet "$service"; then
         running=yes
@@ -2222,7 +2417,7 @@ apply_change() {
     case $action in
         password|reset-password) save_password ;;
         path) save_access_path ;;
-        telegram|storage) save_desktop_config ;;
+        telegram|storage|browser) save_desktop_config ;;
         *) save_config ;;
     esac
     if [[ $action == ssl ]]; then ensure_certificate; fi
@@ -2255,6 +2450,7 @@ apply_change() {
         port|ssl|path) show_endpoint ;;
         password|reset-password) show_info ;;
         ua|warp) printf '浏览器 UA  %s    WARP  %s\n' "$ua" "$warp" ;;
+        browser) printf '桌面浏览器  %s。请刷新云桌面页面。\n' "$(browser_label "$browser")" ;;
     esac
 }
 
@@ -2287,22 +2483,24 @@ update() {
 }
 
 uninstall() {
-    local documents=/var/lib/debian-chrome-documents remove_documents=no
+    local directory remove_state=()
     if [[ ${1:-} != --yes ]]; then
         read -rp '将永久删除桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
     fi
-    if [[ -f $cfg/managed && -f $lib/session.service && ( -e $documents || -L $documents ) ]] &&
-        grep -Fxq 'StateDirectory=debian-chrome-documents' "$lib/session.service"; then
-        if [[ ! -d $documents || -L $documents || $(stat -c '%U:%G' -- "$documents") != dchrome:dchrome ]] ||
-            mountpoint -q -- "$documents"; then
-            fail "无法确认桌面文本文档目录归属，请先检查 $documents。"
+    for directory in /var/lib/debian-chrome-{documents,google}; do
+        if [[ -f $cfg/managed && -f $lib/session.service && ( -e $directory || -L $directory ) ]] &&
+            grep -Fxq "StateDirectory=${directory##*/}" "$lib/session.service"; then
+            if [[ ! -d $directory || -L $directory || $(stat -c '%U:%G' -- "$directory") != dchrome:dchrome ]] ||
+                mountpoint -q -- "$directory"; then
+                fail "无法确认资料目录归属，请先检查 $directory。"
+            fi
+            remove_state+=("$directory")
         fi
-        remove_documents=yes
-    fi
+    done
     systemctl disable --now "$service"
     systemctl stop "$session"
-    if [[ $remove_documents == yes ]]; then rm -rf --one-file-system -- "$documents"; fi
+    for directory in "${remove_state[@]}"; do rm -rf --one-file-system -- "$directory"; done
     if [[ -f $lib/terminal.service ]]; then
         set_terminal_admin no
         systemctl stop debian-chrome-terminal.service
@@ -2332,10 +2530,10 @@ case ${1:-menu} in
     menu) menu; exit 0 ;;
     update) update; exit 0 ;;
     info|logs|status|warp-status) ;;
-    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path)
+    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path|browser)
         exec 9>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
-    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path]'; exit 0 ;;
+    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path|browser]'; exit 0 ;;
 esac
 
 if [[ ! -f $lib/telegram.service || ! -f $cfg/access-path ]]; then
@@ -2353,7 +2551,7 @@ case "$1" in
     status) systemctl --no-pager --full status "$service" "$session" debian-chrome-terminal ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
     logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    ua|port|ssl|password|reset-password|warp|telegram|storage|path) select_change "$1"; apply_change "$1" ;;
+    ua|port|ssl|password|reset-password|warp|telegram|storage|path|browser) select_change "$1"; apply_change "$1" ;;
     uninstall) uninstall "${2:-}" ;;
 esac
 DCHROME_MANAGE_SH
@@ -2362,7 +2560,7 @@ DCHROME_MANAGE_SH
 # Shared by installation and the local management command.
 declare -g defaults old_port ua port tls host warp cfg stage lib units
 sudo_rule=/etc/sudoers.d/debian-chrome-terminal
-declare -g chrome_persist telegram telegram_persist
+declare -g chrome_persist telegram telegram_persist browser
 declare -g access_path
 
 valid_access_path() {
@@ -2390,20 +2588,42 @@ save_access_path() {
 }
 
 load_desktop_config() {
-    # Existing installations predate this file and used incognito Chromium.
+    # Before browser selection all desktops used Chromium, even with desktop.conf.
+    DESKTOP_BROWSER=chromium
     CHROME_PERSIST=private TELEGRAM=no TELEGRAM_PERSIST=yes
     if [[ -f $cfg/desktop.conf ]]; then
         # shellcheck source=/dev/null
         source "$cfg/desktop.conf"
     fi
+    case $DESKTOP_BROWSER in
+        chrome|chromium|both) browser=$DESKTOP_BROWSER ;;
+        *) fail '浏览器设置无效，请检查 desktop.conf。' ;;
+    esac
     chrome_persist=$CHROME_PERSIST telegram=$TELEGRAM telegram_persist=$TELEGRAM_PERSIST
 }
 
 save_desktop_config() {
-    printf 'CHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
-        "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
+    printf 'DESKTOP_BROWSER=%s\nCHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
+        "$browser" "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
     chmod 600 "$cfg/desktop.conf.new"
     mv -f "$cfg/desktop.conf.new" "$cfg/desktop.conf"
+}
+
+browser_label() {
+    case $1 in
+        chrome) echo 'Google Chrome' ;;
+        chromium) echo 'Chromium' ;;
+        both) echo 'Google Chrome + Chromium' ;;
+    esac
+}
+
+browser_choice() {
+    case ${1,,} in
+        1|chrome) browser=chrome ;;
+        2|chromium) browser=chromium ;;
+        3|both) browser=both ;;
+        *) return 1 ;;
+    esac
 }
 
 install_telegram() {
@@ -2585,6 +2805,7 @@ Environment=LANGUAGE=zh_CN:zh
 RuntimeDirectory=debian-chrome
 RuntimeDirectoryMode=0750
 StateDirectory=debian-chrome-browser
+StateDirectory=debian-chrome-google
 StateDirectory=debian-chrome-documents
 StateDirectoryMode=0700
 ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
@@ -2814,13 +3035,17 @@ DCHROME_WARP_SH
         重新连接
       </a>
       <hr>
-      <button data-clear="telegram" aria-haspopup="dialog">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10 22 3l-4 18-7-6-4 3v-5zm5 3 10-6-6 8"/></svg>
-        清空 Telegram 资料
+      <button data-clear="chrome" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.6"/><path d="M12 8.4h8M8.9 13.8l-4-7M15.1 13.8l-4 7"/></svg>
+        清空 Google Chrome 资料
       </button>
       <button data-clear="browser" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
-        清空 Chrome 资料
+        清空 Chromium 资料
+      </button>
+      <button data-clear="telegram" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10 22 3l-4 18-7-6-4 3v-5zm5 3 10-6-6 8"/></svg>
+        清空 Telegram 资料
       </button>
       <button data-clear="all" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
@@ -2855,7 +3080,8 @@ DCHROME_WARP_SH
     <div id="clear-details">
       <p><span id="clear-action"></span><strong>清空后无法恢复。</strong></p>
       <ul>
-        <li id="browser-data">Chrome（Chromium）的下载、书签、历史记录和登录信息等</li>
+        <li id="chrome-data">Google Chrome 的下载、书签、历史记录和登录信息等</li>
+        <li id="browser-data">Chromium 的下载、书签、历史记录和登录信息等</li>
         <li id="telegram-data">Telegram 的本地登录信息和缓存等</li>
       </ul>
       <p id="clear-preserved"></p>
@@ -3277,8 +3503,9 @@ for (const button of menu.querySelectorAll('[data-clear]')) {
     byId('clear-preserved').textContent = restart
       ? '请先保存文档，未保存的修改会丢失。保留已保存的桌面文档、Telegram 云端消息、其他文件、密码和配置。VPS 不会重启，页面会自动重连。'
       : '保留桌面文档、Telegram 云端消息、其他文件、终端、桌面密码和配置。';
-    byId('browser-data').hidden = scope === 'telegram';
-    byId('telegram-data').hidden = scope === 'browser';
+    for (const app of ['chrome', 'browser', 'telegram']) {
+      byId(app + '-data').hidden = !restart && scope !== 'all' && scope !== app;
+    }
     byId('clear-details').hidden = false;
     clearResult.textContent = '';
     clearCancel.textContent = '取消';
@@ -3302,7 +3529,8 @@ clearConfirm.onclick = async () => {
   clearCancel.disabled = clearConfirm.disabled = true;
   clearResult.textContent = '正在清空资料…';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  // A combined cleanup can wait up to 40 seconds for each of two services.
+  const timeout = setTimeout(() => controller.abort(), 90000);
   let status;
   try {
     const response = await fetch('./clear', {
@@ -3325,7 +3553,7 @@ clearConfirm.onclick = async () => {
   byId('clear-details').hidden = true;
   if (status === 204) {
     clearResult.textContent = scope === 'restart'
-      ? '已清空两款应用的本地资料。页面会自动重连新桌面。'
+      ? '已清空两款浏览器和 Telegram 的本地资料。页面会自动重连新桌面。'
       : '已清空所选应用在这台 VPS 上的资料。';
   } else if (status === 409) {
     clearResult.textContent = '服务正忙，请稍后再试。';
@@ -3357,7 +3585,7 @@ DCHROME_WEB_CLIENT_JS
 }
 
 install_manager() {
-    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
+    install -m 644 "$stage"/{settings.sh,browsers.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
     install -m 755 "$stage/manage.sh" "$bin"
 }
 
@@ -3386,6 +3614,8 @@ main() {
     unpack_files
     # shellcheck source=src/settings.sh
     source "$stage/settings.sh"
+    # shellcheck source=src/browsers.sh
+    source "$stage/browsers.sh"
     if [[ ${1:-} == --update || ${1:-} == --update-menu ]]; then
         if [[ ! -f $cfg/managed || ! -s $cfg/password || ! -d $lib || ! -x $bin ||
               ! -f $units/debian-chrome.service || ! -f $units/debian-chrome-session.service ]] ||
@@ -3417,7 +3647,7 @@ main() {
             fi
         done
     fi
-    check_documents
+    check_state_directories
     check_terminal_account
     choose_settings
     choose_access_path
@@ -3436,7 +3666,7 @@ main() {
     touch "$cfg/managed"
     create_accounts
     runuser -u dchrome -- unshare -Ur true ||
-        fail '当前内核不允许非特权用户命名空间，Chromium 沙箱无法运行。请使用完整虚拟机。'
+        fail '当前内核不允许非特权用户命名空间，浏览器沙箱无法运行。请使用完整虚拟机。'
     WARP="$warp" python3 -I "$stage/guard.py" check ||
         fail '无法启用浏览器的 nftables 出站隔离，请检查 VPS 内核与网络权限。'
     [[ -r /usr/share/novnc/core/rfb.js ]] || fail '缺少 noVNC 客户端文件'

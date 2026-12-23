@@ -13,11 +13,16 @@ mkdir "$cfg" "$units"
 gateway=$units/debian-chrome.service
 session=$units/debian-chrome-session.service
 load_desktop_config
-[[ $chrome_persist == private && $telegram == no ]]
-chrome_persist=yes telegram=yes telegram_persist=no
-save_desktop_config
+[[ $browser == chromium && $chrome_persist == private && $telegram == no ]]
+printf 'CHROME_PERSIST=yes\nTELEGRAM=yes\nTELEGRAM_PERSIST=no\n' > "$cfg/desktop.conf"
+DESKTOP_BROWSER=chrome
 load_desktop_config
-[[ $chrome_persist == yes && $telegram == yes && $telegram_persist == no ]]
+[[ $browser == chromium && $chrome_persist == yes && $telegram == yes && $telegram_persist == no ]]
+browser=both
+save_desktop_config
+browser=''
+load_desktop_config
+[[ $browser == both && $chrome_persist == yes && $telegram == yes && $telegram_persist == no ]]
 normalize_path My_Test_1
 save_access_path
 [[ $(<"$cfg/access-path") == My_Test_1 && $(stat -c %a "$cfg/access-path") == 600 ]]
@@ -35,6 +40,8 @@ grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$gateway"
 grep -q '^LoadCredential=key:' "$gateway"
 grep -q '^LoadCredential=access-path:' "$gateway"
 grep -q '^IPAddressDeny=any' "$session"
+grep -Fxq 'StateDirectory=debian-chrome-browser' "$session"
+grep -Fxq 'StateDirectory=debian-chrome-google' "$session"
 grep -q 'warp.sh verify' "$lib/browser.sh"
 grep -q '^User=dchrome-term' "$units/debian-chrome-terminal.service"
 grep -q '^WARP=yes$' "$cfg/config"

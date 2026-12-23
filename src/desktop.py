@@ -184,7 +184,7 @@ def warn(text):
     dialog.show_all()
 
 
-def run(launch, ready, telegram=False):
+def run(launch, ready, telegram=False, browser="chromium"):
     window = Gtk.Window(title="Debian 13")
     window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
     window.set_decorated(False)
@@ -199,10 +199,12 @@ def run(launch, ready, telegram=False):
     layout.add(wallpaper)
 
     model = Gtk.ListStore(str, GdkPixbuf.Pixbuf, str, str)
-    apps = [
-        ("browser", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"),
-        ("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"),
-    ]
+    apps = []
+    if browser in ("chrome", "both"):
+        apps.append(("chrome", "Google Chrome", Path("/opt/google/chrome/product_logo_48.png")))
+    if browser in ("chromium", "both"):
+        apps.append(("chromium", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"))
+    apps.append(("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))

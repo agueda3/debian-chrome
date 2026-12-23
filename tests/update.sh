@@ -54,10 +54,11 @@ main_update() {
     terminal_ready() { :; }
     check_terminal_account() { :; }
     install_desktop_dependencies() { :; }
+    ensure_browsers() { [[ $1 == chromium ]]; }
     install_editor_locale() { mkdir -p "$lib/locale"; }
     # No real system account is needed to check the directory's owner.
     stat() {
-        [[ $* == "-c %U:%G -- $root/documents" ]] || exit 2
+        [[ $* == "-c %U:%G -- $root/documents" || $* == "-c %U:%G -- $root/google" ]] || exit 2
         if [[ -e $root/foreign ]]; then echo root:root; else echo dchrome:dchrome; fi
     }
     create_terminal_account() { touch "$root/new-account"; }
@@ -81,6 +82,7 @@ run_update() {
     bash -euo pipefail -c '
         source install.sh
         root=$1 cfg=$1/config lib=$1/lib bin=$1/debian-chrome units=$1/units documents=$1/documents
+        google_state=$1/google
         main_update
     ' _ "$root"
 }
@@ -98,6 +100,12 @@ rmdir "$root/documents"
 ln -s "$root/missing" "$root/documents"
 if run_update; then exit 1; fi
 rm "$root/documents"
+mkdir "$root/google"
+if run_update; then exit 1; fi
+rmdir "$root/google"
+ln -s "$root/missing" "$root/google"
+if run_update; then exit 1; fi
+rm "$root/google"
 if grep -q '^stop ' "$root/actions"; then exit 1; fi
 touch "$root/fail"
 status=0
@@ -114,11 +122,13 @@ grep -Eq '^[a-f0-9]{32}$' "$cfg/access-path"
 cp -p "$cfg/access-path" "$root/original/"
 [[ -f $root/running && -x $bin && ! -f $lib/previous ]]
 cmp "$lib/session.sh" src/session.sh
+cmp "$lib/browsers.sh" src/browsers.sh
 cmp "$bin" src/manage.sh
 cmp "$units/debian-chrome-terminal.service" src/terminal.service
 [[ -e $root/new-account ]]
 grep -q '^IPAddressDeny=any' "$units/debian-chrome-session.service"
 grep -Fxq 'StateDirectory=debian-chrome-documents' "$units/debian-chrome-session.service"
+grep -Fxq 'StateDirectory=debian-chrome-google' "$units/debian-chrome-session.service"
 grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$units/debian-chrome.service"
 grep -q '^LoadCredential=key:' "$units/debian-chrome.service"
 diff -r "$root/original" "$cfg"
@@ -126,6 +136,8 @@ diff -r "$root/original" "$cfg"
 : > "$root/actions"
 mkdir "$root/documents"
 echo saved > "$root/documents/note.txt"
+mkdir "$root/google"
+echo saved > "$root/google/old"
 touch "$root/foreign"
 if run_update; then exit 1; fi
 rm "$root/foreign"
@@ -138,6 +150,7 @@ echo old > "$lib/session.sh"
 run_update
 [[ ! -f $root/running ]]
 grep -Fxq saved "$root/documents/note.txt"
+grep -Fxq saved "$root/google/old"
 cmp "$lib/session.sh" src/session.sh
 diff -r "$root/original" "$cfg"
 if compgen -G "$root/lib.update.*" || compgen -G "$root/stage.*"; then exit 1; fi

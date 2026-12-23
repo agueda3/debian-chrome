@@ -12,10 +12,11 @@ lib=/usr/local/lib/debian-chrome
 bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 documents=/var/lib/debian-chrome-documents
+google_state=/var/lib/debian-chrome-google
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
 terminal_admin=no
-chrome_persist='' telegram='' telegram_persist=''
+browser='' chrome_persist='' telegram='' telegram_persist=''
 access_path=''
 desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
                   fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
@@ -35,11 +36,12 @@ Debian 13 虚拟桌面
   sudo bash install.sh --update-menu    更新管理菜单及必要脚本，不重启服务
   sudo bash install.sh --defaults [--ua windows|macos|linux|native] [--port random|1-65535]
                        [--ssl yes|no] [--warp yes|no] [--host 公网IP]
+                       [--browser chrome|chromium|both]
                        [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
                        [--path random|自定义目录]
-未指定的选项将交互询问。--defaults 使用原生 Chromium、随机端口、HTTPS，关闭 WARP。
+未指定的选项将交互询问。--defaults 使用 Google Chrome、原生 UA、随机端口和 HTTPS，关闭 WARP。
 终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
-新安装默认保留 Chromium 资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
+新安装默认保留浏览器资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
 全新安装或重装会设置新密码。交互时留空或使用 --defaults 将自动生成随机密码。
@@ -52,7 +54,7 @@ parse_args() {
         case "$1" in
             --defaults) defaults=yes ;;
             --accept-warp-terms) warp_terms=yes ;;
-            --ua|--port|--ssl|--host|--warp|--chrome-persist|--telegram|--telegram-persist|--path)
+            --ua|--port|--ssl|--host|--warp|--browser|--chrome-persist|--telegram|--telegram-persist|--path)
                 [[ -n ${2:-} ]] || fail "$1 需要一个值"
                 case "$1" in
                     --ua) ua=$2 ;;
@@ -61,6 +63,7 @@ parse_args() {
                     --warp) warp=$2 ;;
                     --host) host=$2 ;;
                     --path) access_path=$2 ;;
+                    --browser) browser=$2 ;;
                     --chrome-persist) chrome_persist=$2 ;;
                     --telegram) telegram=$2 ;;
                     --telegram-persist) telegram_persist=$2 ;;
@@ -84,7 +87,7 @@ choose_settings() {
     if [[ -z $ua && $defaults == no ]]; then manual=yes; fi
     while :; do
         if [[ $manual == yes ]]; then
-            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [4]：'
+            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生（跟随浏览器）\n请选择浏览器 UA [4]：'
             ua=$reply
         fi
         case ${ua,,} in
@@ -180,8 +183,29 @@ choose_app_option() {
     esac
 }
 
+choose_browser() {
+    local reply default=1 arch
+    arch=$(dpkg --print-architecture)
+    if [[ $arch != amd64 && $arch != arm64 ]]; then
+        echo "Google Chrome 暂不支持 $arch，将默认选择 Chromium。"
+        default=2
+    fi
+    if [[ -n $browser || $defaults == yes ]]; then
+        browser_choice "${browser:-$default}" || fail '无效的 --browser，请选 chrome、chromium 或 both。'
+    else
+        while :; do
+            echo '1) Google Chrome 官方稳定版    2) Chromium    3) 同时安装两个'
+            prompt "选择桌面浏览器 [$default]："
+            if browser_choice "${reply:-$default}"; then break; fi
+            echo '请输入 1 到 3。'
+        done
+    fi
+    [[ $default == 1 || $browser == chromium ]] || fail '当前架构请使用 --browser chromium。'
+}
+
 choose_applications() {
-    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留 Chromium 登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
+    choose_browser
+    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留浏览器登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
     telegram=$(choose_app_option "$telegram" no '安装 Telegram Desktop？[y/N]：')
     if [[ $telegram == yes ]]; then
         telegram_persist=$(choose_app_option "$telegram_persist" yes '在 VPS 保留 Telegram 登录和缓存？[Y/n]：')
@@ -212,10 +236,11 @@ install_packages() {
     if [[ $warp == yes ]]; then extra+=(curl); fi
     apt-get -o Acquire::Retries=3 update
     apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y --no-install-recommends \
-        ca-certificates chromium chromium-l10n chromium-sandbox dbus-daemon \
+        ca-certificates dbus-daemon \
         fonts-liberation fonts-noto-cjk fonts-noto-color-emoji iproute2 nftables \
         novnc openbox openssl python3 python3-aiohttp tigervnc-standalone-server \
         util-linux x11-utils xauth "${desktop_packages[@]}" "${extra[@]}"
+    ensure_browsers "$browser"
 }
 
 install_desktop_dependencies() {
@@ -245,15 +270,21 @@ install_editor_locale() {
     fi
 }
 
-check_documents() {
+check_state_directory() {
+    local directory=$1 name=$2
     # systemd can change ownership recursively when adopting a StateDirectory.
-    if [[ ! -e $documents && ! -L $documents ]]; then return; fi
-    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $documents || -L $documents ||
-          $(stat -c '%U:%G' -- "$documents") != dchrome:dchrome ]] ||
-        ! grep -Fxq 'StateDirectory=debian-chrome-documents' "$lib/session.service" ||
-        mountpoint -q -- "$documents"; then
-        fail "无法确认桌面文本文档目录归属，请先检查 $documents。"
+    if [[ ! -e $directory && ! -L $directory ]]; then return; fi
+    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $directory || -L $directory ||
+          $(stat -c '%U:%G' -- "$directory") != dchrome:dchrome ]] ||
+        ! grep -Fxq "StateDirectory=$name" "$lib/session.service" ||
+        mountpoint -q -- "$directory"; then
+        fail "无法确认资料目录归属，请先检查 $directory。"
     fi
+}
+
+check_state_directories() {
+    check_state_directory "$documents" debian-chrome-documents
+    check_state_directory "$google_state" debian-chrome-google
 }
 
 check_terminal_account() {
@@ -320,7 +351,7 @@ unpack_files() {
 }
 
 install_manager() {
-    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
+    install -m 644 "$stage"/{settings.sh,browsers.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
     install -m 755 "$stage/manage.sh" "$bin"
 }
 
@@ -349,6 +380,8 @@ main() {
     unpack_files
     # shellcheck source=src/settings.sh
     source "$stage/settings.sh"
+    # shellcheck source=src/browsers.sh
+    source "$stage/browsers.sh"
     if [[ ${1:-} == --update || ${1:-} == --update-menu ]]; then
         if [[ ! -f $cfg/managed || ! -s $cfg/password || ! -d $lib || ! -x $bin ||
               ! -f $units/debian-chrome.service || ! -f $units/debian-chrome-session.service ]] ||
@@ -380,7 +413,7 @@ main() {
             fi
         done
     fi
-    check_documents
+    check_state_directories
     check_terminal_account
     choose_settings
     choose_access_path
@@ -399,7 +432,7 @@ main() {
     touch "$cfg/managed"
     create_accounts
     runuser -u dchrome -- unshare -Ur true ||
-        fail '当前内核不允许非特权用户命名空间，Chromium 沙箱无法运行。请使用完整虚拟机。'
+        fail '当前内核不允许非特权用户命名空间，浏览器沙箱无法运行。请使用完整虚拟机。'
     WARP="$warp" python3 -I "$stage/guard.py" check ||
         fail '无法启用浏览器的 nftables 出站隔离，请检查 VPS 内核与网络权限。'
     [[ -r /usr/share/novnc/core/rfb.js ]] || fail '缺少 noVNC 客户端文件'

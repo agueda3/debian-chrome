@@ -16,8 +16,34 @@ choose_access_path
 for value in / . .. //a a/b /a// 'a b' '%2e' '#a' 'a?' 'a;b' "$(printf '%097d' 1)"; do
     if normalize_path "$value"; then exit 1; fi
 done
+dpkg() { [[ $1 == --print-architecture ]]; echo "${test_arch:-amd64}"; }
 choose_applications
-[[ $chrome_persist == yes && $telegram == no ]]
+[[ $browser == chrome && $chrome_persist == yes && $telegram == no ]]
+for name in chrome chromium both; do
+    parse_args --browser "$name"
+    choose_browser
+    [[ $browser == "$name" ]]
+done
+if (parse_args --browser other; choose_browser) 2>/dev/null; then exit 1; fi
+test_arch=arm64 browser=''
+choose_browser
+[[ $browser == chrome ]]
+test_arch=riscv64 browser=''
+choose_browser
+[[ $browser == chromium ]]
+if (parse_args --browser both; choose_browser) 2>/dev/null; then exit 1; fi
+test_arch=amd64
+for answer in '' 1 2 3; do
+    defaults=no browser=''
+    prompt() { reply=$answer; }
+    choose_browser
+    case $answer in
+        ''|1) [[ $browser == chrome ]] ;;
+        2) [[ $browser == chromium ]] ;;
+        3) [[ $browser == both ]] ;;
+    esac
+done
+defaults=yes
 parse_args --chrome-persist no --telegram yes --telegram-persist no
 choose_applications
 [[ $chrome_persist == no && $telegram == yes && $telegram_persist == no ]]

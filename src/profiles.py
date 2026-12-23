@@ -51,8 +51,12 @@ def stop_group(child, graceful=False):
     child.wait(timeout=3)
 
 
-def serve(directory, clear, reset=None):
+def serve(directory, clear, reset=None, *, chrome=None, both=None):
     """Only allow local cleanup and optional desktop restart. No filenames or shell input."""
+    callbacks = {b"clear\n": clear, b"chrome\n": chrome, b"both\n": both}
+    if reset is not None:
+        # A legacy single-browser service has no separate Chrome profile.
+        callbacks[b"reset\n"] = clear if chrome is None and both is None else both
     gateway = pwd.getpwnam("dchrome-web").pw_uid
     path = directory / "clear.sock"
     path.unlink(missing_ok=True)
@@ -71,9 +75,10 @@ def serve(directory, clear, reset=None):
                         continue
                     with client.makefile("rb") as stream:
                         command = stream.readline(7)
-                    if command != b"clear\n" and not (command == b"reset\n" and reset):
+                    cleanup = callbacks.get(command)
+                    if cleanup is None:
                         continue
-                    clear()
+                    cleanup()
                     client.sendall(b"ok\n")
                     if command == b"reset\n":
                         reset()
