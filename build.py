@@ -1,0 +1,36 @@
+"""Bundle only tracked application sources, never local credentials, into install.sh."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent
+FILES = (
+    "src/session.sh", "src/guard.py", "src/gateway.py", "src/check.py",
+    "src/manage.sh", "src/session.service", "src/gateway.service",
+    "web/index.html", "web/style.css", "web/client.js",
+)
+
+
+def build():
+    bundle = []
+    for name in FILES:
+        body = (ROOT / name).read_text(encoding="utf-8").rstrip("\n")
+        target = name.removeprefix("src/")
+        marker = "DCHROME_" + target.upper().replace(".", "_").replace("/", "_")
+        if marker in body.splitlines():
+            raise ValueError(f"Duplicate marker in {name}")
+        bundle.append(f"""    cat > "$stage/{target}" <<'{marker}'
+{body}
+{marker}""")
+    template = (ROOT / "src/installer.sh").read_text(encoding="utf-8")
+    return template.replace("    # BUNDLE_FILES", "\n".join(bundle)).encode("utf-8")
+
+
+if __name__ == "__main__":
+    artifact = ROOT / "install.sh"
+    data = build()
+    if sys.argv[1:] == ["--check"]:
+        if not artifact.exists() or artifact.read_bytes() != data:
+            sys.exit("install.sh is out of date. Run python3 build.py.")
+    else:
+        artifact.write_bytes(data)
+        artifact.chmod(0o755)

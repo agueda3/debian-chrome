@@ -1,0 +1,34 @@
+[Unit]
+Description=Debian Chrome authenticated web gateway
+Wants=debian-chrome-session.service
+After=debian-chrome-session.service
+
+[Service]
+User=dchrome-web
+Group=dchrome-web
+SupplementaryGroups=dchrome
+EnvironmentFile=/etc/debian-chrome/config
+LoadCredential=password:/etc/debian-chrome/password
+# TLS_CREDENTIALS
+# PRIVILEGED_PORT
+ExecStart=/usr/bin/python3 -I /usr/local/lib/debian-chrome/gateway.py
+TimeoutStopSec=8
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

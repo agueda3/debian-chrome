@@ -1,0 +1,41 @@
+[Unit]
+Description=Debian Chrome private display and browser
+After=network-online.target nftables.service
+Wants=network-online.target
+PartOf=debian-chrome.service
+StartLimitIntervalSec=90
+StartLimitBurst=8
+
+[Service]
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=150
+TimeoutStopSec=8
+User=dchrome
+Group=dchrome
+UMask=0077
+EnvironmentFile=/etc/debian-chrome/config
+Environment=LANG=C.UTF-8
+Environment=LANGUAGE=zh_CN:zh
+RuntimeDirectory=debian-chrome
+RuntimeDirectoryMode=0750
+ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
+ExecStart=/bin/bash /usr/local/lib/debian-chrome/session.sh
+ExecStopPost=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py clear
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/run/dbus -/run/user
+LimitCORE=0

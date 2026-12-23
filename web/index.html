@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>远程浏览器 · Debian 13</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/client.js"></script>
+</head>
+<body>
+  <main id="screen" aria-label="远程 Chromium"></main>
+
+  <section id="connection" role="status">
+    <span id="spinner" aria-hidden="true"></span>
+    <h1 id="message">正在连接远程浏览器</h1>
+    <p id="hint"></p>
+    <a href="/" class="primary" id="retry" hidden>立即重连</a>
+    <noscript>请启用 JavaScript 后刷新页面。</noscript>
+  </section>
+
+  <aside id="tools" aria-label="远程操作" hidden>
+    <button id="toggle" aria-expanded="false" aria-controls="menu" aria-label="远程操作" title="远程操作">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+    <div id="menu" hidden>
+      <button id="address">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M7 9v6"/></svg>
+        选中地址栏
+      </button>
+      <button id="paste">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>
+        输入文字
+      </button>
+      <button id="enter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v8a2 2 0 0 1-2 2H4m5-5-5 5 5 5"/></svg>
+        回车
+      </button>
+      <button id="fullscreen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+        <span>全屏</span>
+      </button>
+      <a href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6m-6 0a8 8 0 1 1 2 7"/></svg>
+        重新连接
+      </a>
+    </div>
+  </aside>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <h1 id="editor-title">输入文字</h1>
+    <p>文字将粘贴到远程浏览器当前选中的输入框。</p>
+    <textarea id="text" aria-label="要粘贴的文字" autofocus autocomplete="off" autocapitalize="off"
+              spellcheck="false" maxlength="16384" placeholder="在这里输入或粘贴文字"></textarea>
+    <footer>
+      <button id="cancel">取消</button>
+      <button class="primary" id="send" disabled>粘贴到远端</button>
+    </footer>
+  </dialog>
+</body>
+</html>
