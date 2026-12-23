@@ -5,6 +5,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 FILES = (
     "src/session.sh", "src/guard.py", "src/gateway.py", "src/check.py",
+    "src/update.sh", "src/fetch.py",
     "src/manage.sh", "src/settings.sh", "src/session.service", "src/gateway.service", "src/warp.sh",
     "web/index.html", "web/style.css", "web/client.js",
 )

@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 
 | 选项 | 默认值 | 其他选择 |
 | --- | --- | --- |
-| Chrome User-Agent | 1 · Windows | 2 · macOS，3 · Linux |
+| Chrome User-Agent | 1 · Windows | 2 · macOS，3 · Linux，4 · 原生 Chromium（不覆盖 UA） |
 | 外部 TCP 端口 | 在 12000–59999 中随机选取空闲端口 | 手动指定，例如 `12345`。跳过占用或浏览器限制的端口 |
 | SSL / HTTPS | Y · 开启 | n · 关闭，仅适用于受信网络。HTTP 会明文传输密码、画面和键盘输入 |
 | Cloudflare WARP | N · 关闭 | y · 同意 Cloudflare 条款并启用浏览器专用出口 |
@@ -63,26 +63,35 @@ debian-chrome
 
 | 编号 | 操作 | 生效方式 |
 | --- | --- | --- |
-| 1 | 修改浏览器 UA | 选择 Windows、macOS 或 Linux，确认后重建浏览会话 |
+| 1 | 修改浏览器 UA | 选择 Windows、macOS、Linux 或原生 Chromium，确认后重建浏览会话 |
 | 2 | 修改访问端口 | 输入新端口，回车随机选择，输入 0 返回。记得调整防火墙和云安全组 |
 | 3 | 修改访问密码 | 隐藏输入两次，直接回车生成随机密码。新密码会显示在终端 |
 | 4 | 开启或关闭 HTTPS | 确认后使用新地址访问。首次开启会自动生成自签名证书 |
 | 5 | 管理 WARP | 开启、重试、关闭或检查实际出口 |
 | 6 | 查看地址和密码 | 显示完整凭据及 HTTPS 证书指纹 |
 | 7 / 8 / 9 | 查看状态、启动或停止、重启 | 停止或重启会清空当前会话 |
+| 10 | 一键更新 | 从 GitHub 获取最新版，保留配置、密码和证书。没有变化时不重启 |
+| 11 | 一键卸载 | 输入 `uninstall` 确认永久删除，直接回车取消 |
 | 0 | 退出菜单 | 正在运行的服务会继续运行 |
 
 修改端口、密码或 HTTPS 只会重启网页入口，已有网页连接会断开。请使用新地址或新密码重新连接，远程标签页会保留到会话超时。若服务原先已停止，设置会在下次启动时生效。
 
 修改 UA 或切换 WARP 需要重建浏览器，**请先保存当前工作**。首次开启 WARP 会安装所需的 Cloudflare 客户端及依赖。若验证失败，浏览器保持断网。进入菜单 5，选 1 重试，或选 2 明确切回 VPS 直连。
 
-### 旧版只更新管理菜单
+### 更新与卸载
 
-如果输入 `debian-chrome` 仍只显示用法，并且旧版安装器已有 WARP 选项，请运行一次下方命令。它只更新管理脚本和所需模板，保留设置、密码、证书和运行中的会话，无需重新安装 Chromium。
+**旧版菜单没有 10 和 11 时**，在 VPS 上以 root 身份运行下面的命令一次。适用于安装器已有 WARP 选项的版本，即使安装时没有启用 WARP 也能更新。请保留末尾的 `--update`，省略它会进入重装流程并重设密码。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.sh -o debian-chrome-install.sh && bash debian-chrome-install.sh --update-menu
+curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.sh -o debian-chrome-install.sh && bash debian-chrome-install.sh --update
 ```
+
+以后运行 `debian-chrome` 选 **10**，或直接执行 `debian-chrome update`。更新器通过 HTTPS 从 [GitHub main 分支](https://github.com/agueda3/debian-chrome/tree/main) 获取完整的 `install.sh`，核对文件大小、Git 对象编号、项目标识和 Bash 语法，再以 root 权限运行。请仅在信任该仓库时使用。GitHub API 限流时可稍后重试或使用上面的命令。
+
+- 更新只替换项目程序及服务文件，保留 `/etc/debian-chrome/` 中的 UA、端口、访问地址、HTTPS、WARP、密码、证书及密钥。不会重新注册 WARP 或升级 APT 软件包。
+- **请先保存当前工作。** 程序有变化时会重启正在运行的服务，清空临时标签页、登录状态和下载。已停止的服务保持停止。未发现变化或下载失败时不会打断会话。替换或启动检查失败时，更新器会尝试恢复旧程序，但无法恢复已关闭的标签页。
+- 如暂时不能断开会话，可把命令末尾的 `--update` 改成 `--update-menu`，仅刷新菜单和相关脚本，不重启服务。之后可选 10 检查完整更新。
+- 卸载选 **11**，或执行 `debian-chrome uninstall`。输入 `uninstall` 确认后会删除项目的服务、本地专用账号、网络规则、程序、配置、密码和证书。通过 APT 安装的依赖、WARP 软件包、软件源和注册信息会保留。
 
 ### 常用命令
 
@@ -97,6 +106,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 | `debian-chrome reset-password` | 生成新密码并重启网页入口，断开原有连接 |
 | `debian-chrome stop` / `debian-chrome start` | 停止或启动两个服务 |
 | `debian-chrome logs` | 查看系统记录的服务启停和故障状态 |
+| `debian-chrome update` | 从 GitHub 更新，保留设置和凭据 |
 | `debian-chrome uninstall` | 确认后删除本项目的服务、账号、配置、证书和网络规则，保留 APT 软件包 |
 
 日常修改请使用管理菜单。**完整重装会清空会话并重设密码。** 自签名证书有效期为一年，证书到期前七天内或到期后重新开启 HTTPS 会生成新证书，请重新核对指纹。
@@ -107,7 +117,14 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 bash debian-chrome-install.sh --defaults --ua linux --port 12345 --ssl yes
 ```
 
-可用参数为 `--ua windows|macos|linux`、`--port random|端口号`、`--ssl yes|no`、`--warp yes|no`、`--host IP` 和 `--defaults`。使用 `--defaults` 时自动生成密码。若要非交互式开启 WARP，请在阅读并同意 Cloudflare 条款后加上 `--warp yes --accept-warp-terms`。自定义密码只在交互终端输入，避免写入命令历史。
+可用参数为 `--ua windows|macos|linux|native`、`--port random|端口号`、`--ssl yes|no`、`--warp yes|no`、`--host IP` 和 `--defaults`。使用 `--defaults` 时自动生成密码。若要非交互式开启 WARP，请在阅读并同意 Cloudflare 条款后加上 `--warp yes --accept-warp-terms`。自定义密码只在交互终端输入，避免写入命令历史。
+
+### Cloudflare 真人验证反复出现
+
+1. 保存工作后，在管理菜单选 **1 → 4 → y**，让 Chromium 使用自身的 User-Agent。前三个选项都会改写 UA，包括 Linux。[Cloudflare 的浏览器兼容性说明](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)建议在排查时关闭 UA 覆盖。更新不会替你修改当前选择。
+2. 在**远程 Chromium 的地址栏**打开 [Cloudflare 官方兼容性检查](https://debug.challenges.cloudflare.com/)。确认 Chromium 已通过 Debian APT 更新，站点允许 JavaScript 和 Cookie。验证过程中保持同一会话和网络出口。重建无痕会话会清空之前的 Cookie，网站可能再次要求验证。
+3. 如果正在使用 WARP，可在菜单选 **5 → 3** 检查出口。只有愿意让网站看到 VPS 的直连 IP 时，才考虑关闭 WARP 后重新测试。WARP 连通不代表网站会放行。
+4. 如果仍然循环，请记录页面显示的错误码和 Ray ID，联系网站管理员。参阅 [Cloudflare 验证循环排查](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/)。仅凭等待验证的画面无法确定原因。
 
 ## 隐私与使用范围
 
@@ -141,6 +158,7 @@ bash -n install.sh
 shellcheck -x install.sh src/*.sh tests/*.sh
 bash tests/options.sh
 bash tests/settings.sh
+bash tests/update.sh
 python3 -m unittest discover -s tests -v
 ```
 

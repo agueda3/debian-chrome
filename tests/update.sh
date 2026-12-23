@@ -1,0 +1,100 @@
+#!/bin/bash
+# Exercise the bundled updater entirely under a private temp directory.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+source install.sh
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+cfg=$root/config
+lib=$root/lib
+bin=$root/debian-chrome
+units=$root/units
+mkdir "$cfg" "$units" "$lib"
+
+# Test the WARP-enabled, privileged-port case without a real WARP registration.
+printf '%s\n' UA=macos PORT=443 TLS=yes HOST=192.0.2.1 WARP=yes > "$cfg/config"
+touch "$cfg/managed" "$cfg/warp-managed"
+for file in password cert.pem key.pem cert-host; do
+    openssl rand -hex 16 > "$cfg/$file"
+done
+cp -a "$cfg" "$root/original"
+echo old > "$lib/previous"
+for file in "$bin" "$units"/debian-chrome{,-session}.service; do echo old > "$file"; done
+chmod 755 "$bin"
+
+systemctl() {
+    echo "$*" >> "$root/actions"
+    case $1 in
+        show)
+            if [[ -f $root/transient ]]; then echo activating
+            elif [[ -f $root/running ]]; then echo active
+            else echo inactive; fi ;;
+        is-active) [[ -f $root/running ]] ;;
+        stop) rm -f "$root/running" ;;
+        start) touch "$root/running" ;;
+        daemon-reload|reset-failed) ;;
+        *) exit 2 ;;
+    esac
+}
+
+python3() {
+    [[ $1 == -I && $2 == */guard.py && $3 == check && $WARP == yes ]] ||
+        [[ $1 == -I && $2 == "$lib/check.py" && $3 == https://127.0.0.1:443/ && ! -f $root/fail ]]
+}
+
+main_update() {
+    stage=$(mktemp -d "$root/stage.XXXXXXXX")
+    unpack_files
+    # shellcheck source=src/settings.sh
+    source "$stage/settings.sh"
+    # shellcheck source=src/update.sh
+    source "$stage/update.sh"
+    update_installation
+}
+run_update() {
+    # Start a separate Bash, like the downloaded installer. A subshell can
+    # run EXIT while function-local variables are still visible.
+    export -f main_update systemctl python3
+    bash -euo pipefail -c '
+        source install.sh
+        root=$1 cfg=$1/config lib=$1/lib bin=$1/debian-chrome units=$1/units
+        main_update
+    ' _ "$root"
+}
+
+touch "$root/running" "$root/transient"
+if run_update; then exit 1; fi
+[[ -f $root/running && $(<"$lib/previous") == old ]]
+if grep -q '^stop ' "$root/actions"; then exit 1; fi
+
+rm "$root/transient"
+touch "$root/fail"
+status=0
+run_update || status=$?
+[[ $status == 1 && -f $root/running && $(<"$lib/previous") == old && $(<"$bin") == old ]]
+grep -qx old "$units/debian-chrome-session.service"
+diff -r "$root/original" "$cfg"
+
+rm "$root/fail"
+run_update
+[[ -f $root/running && -x $bin && ! -f $lib/previous ]]
+cmp "$lib/session.sh" src/session.sh
+cmp "$bin" src/manage.sh
+grep -q '^IPAddressDeny=any' "$units/debian-chrome-session.service"
+grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$units/debian-chrome.service"
+grep -q '^LoadCredential=key:' "$units/debian-chrome.service"
+diff -r "$root/original" "$cfg"
+
+: > "$root/actions"
+run_update
+[[ ! -s $root/actions && -f $root/running ]]
+
+rm "$root/running"
+echo old > "$lib/session.sh"
+run_update
+[[ ! -f $root/running ]]
+cmp "$lib/session.sh" src/session.sh
+diff -r "$root/original" "$cfg"
+if compgen -G "$root/lib.update.*" || compgen -G "$root/stage.*"; then exit 1; fi
+echo 'Update tests passed.'

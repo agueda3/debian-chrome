@@ -16,6 +16,14 @@ choose_settings
 parse_args --ua 3 --ssl y
 choose_settings
 [[ $ua == linux && $tls == yes ]]
+parse_args --ua 4
+choose_settings
+[[ $ua == native ]]
+parse_args --ua native
+choose_settings
+[[ $ua == native ]]
+if (main --update --defaults) 2>/dev/null; then exit 1; fi
+if (main --update-menu --update) 2>/dev/null; then exit 1; fi
 if (parse_args --warp yes; choose_settings) 2>/dev/null; then exit 1; fi
 parse_args --warp yes --accept-warp-terms
 choose_settings

@@ -79,6 +79,7 @@ menu() {
             windows) platform=Windows ;;
             macos) platform=macOS ;;
             linux) platform=Linux ;;
+            native) platform='原生 Chromium' ;;
             *) platform=$ua ;;
         esac
         ssl_label=关闭 warp_label=关闭
@@ -96,8 +97,8 @@ menu() {
         else
             echo '  8  启动服务'
         fi
-        printf '  9  重启并清空浏览会话\n  0  退出\n\n'
-        read -rp '请选择 [0-9]：' choice || return 0
+        printf '  9  重启并清空浏览会话\n 10  一键更新（GitHub，保留配置和密码，有更新时清空会话）\n 11  一键卸载\n  0  退出\n\n'
+        read -rp '请选择 [0-11]：' choice || return 0
         case "$choice" in
             1) cmd=ua ;;
             2) cmd=port ;;
@@ -108,8 +109,14 @@ menu() {
             7) cmd=status ;;
             8) if [[ $web_state == active ]]; then cmd=stop; else cmd=start; fi ;;
             9) cmd=restart ;;
+            10)
+                if "$bin" update; then exec "$bin" menu; fi
+                continue ;;
+            11)
+                if "$bin" uninstall; then return 0; fi
+                continue ;;
             0|q|Q) return 0 ;;
-            *) echo '请输入 0 到 9。'; continue ;;
+            *) echo '请输入 0 到 11。'; continue ;;
         esac
         # Run one action per process so cancellation or a failed change returns here.
         if [[ $cmd == stop || $cmd == restart ]]; then
@@ -124,11 +131,12 @@ select_change() {
     local reply
     case "$1" in
         ua)
-            read -rp '1 Windows  2 macOS  3 Linux  0 返回：' reply || exit 0
+            read -rp '1 Windows  2 macOS  3 Linux  4 原生 Chromium（不覆盖 UA）  0 返回：' reply || exit 0
             case ${reply,,} in
                 1|windows) ua=windows ;;
                 2|macos) ua=macos ;;
                 3|linux) ua=linux ;;
+                4|native) ua=native ;;
                 ''|0) exit 0 ;;
                 *) fail '无效的 UA 选项。' ;;
             esac
@@ -259,10 +267,21 @@ apply_change() {
     esac
 }
 
+update() {
+    echo '正在检查 GitHub 上 agueda3/debian-chrome 的 main 分支…'
+    stage=$(mktemp -d /run/debian-chrome-fetch.XXXXXXXX)
+    trap 'rm -rf -- "$stage"' EXIT
+    timeout 45s python3 -I "$lib/fetch.py" "$stage/install.sh" ||
+        fail '无法取得更新，当前安装未变。'
+    bash -n "$stage/install.sh" || fail '更新脚本语法检查失败，当前安装未变。'
+    # Only the downloaded installer takes the shared installation lock.
+    bash "$stage/install.sh" --update
+}
+
 uninstall() {
     if [[ ${1:-} != --yes ]]; then
-        read -rp '这会删除远程会话、登录密码和证书。输入 uninstall 确认：' reply
-        [[ $reply == uninstall ]] || exit 1
+        read -rp '将永久删除服务、会话、配置、密码和证书。输入 uninstall 确认，回车取消：' reply
+        [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
     fi
     systemctl disable --now "$service"
     systemctl stop "$session"
@@ -280,11 +299,12 @@ uninstall() {
 
 case ${1:-menu} in
     menu) menu; exit 0 ;;
+    update) update; exit 0 ;;
     info|logs|status|warp-status) ;;
     ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall)
         exec 9>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
-    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|uninstall]'; exit 0 ;;
+    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall]'; exit 0 ;;
 esac
 
 load_config

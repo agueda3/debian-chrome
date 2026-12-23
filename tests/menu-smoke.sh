@@ -99,6 +99,10 @@ step='return from WARP submenu'
 menu 5 0
 verify same
 
+step='cancel uninstall'
+menu 11 ''
+verify same
+
 step='change port'
 while read -r candidate; do
     if [[ $candidate != "$original_port" && $candidate != 40000 &&
@@ -146,6 +150,26 @@ step='Linux UA'
 ua=linux
 menu 1 3 y
 verify rebuilt
+
+step='native Chromium UA'
+ua=native
+menu 1 4 y
+verify rebuilt
+python3 -I - <<'PY'
+from pathlib import Path
+import pwd
+
+uid = pwd.getpwnam("dchrome").pw_uid
+commands = []
+for process in Path("/proc").glob("[0-9]*"):
+    try:
+        if process.stat().st_uid == uid and (process / "exe").resolve().name == "chromium":
+            commands.append((process / "cmdline").read_bytes())
+    except FileNotFoundError:
+        pass
+assert any(b"--incognito" in cmd for cmd in commands)
+assert not any(b"--user-agent=" in cmd for cmd in commands)
+PY
 
 step='restore original port'
 alternate_port=$port

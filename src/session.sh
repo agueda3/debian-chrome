@@ -44,11 +44,15 @@ case "$UA" in
     windows) platform="Windows NT 10.0; Win64; x64" ;;
     macos)   platform="Macintosh; Intel Mac OS X 10_15_7" ;;
     linux)   platform="X11; Linux x86_64" ;;
+    native)  platform='' ;;
     *) exit 1 ;;
 esac
-version=$(chromium --version)
-[[ $version =~ ([0-9]+)\. ]]
-agent="Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36"
+ua_flags=()
+if [[ -n $platform ]]; then
+    version=$(chromium --version)
+    [[ $version =~ ([0-9]+)\. ]]
+    ua_flags=("--user-agent=Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36")
+fi
 
 network=()
 case "$WARP" in
@@ -61,7 +65,7 @@ esac
 
 # Keep the session bus from notifying systemd before the browser window appears.
 env -u NOTIFY_SOCKET dbus-run-session -- chromium --lang=zh-CN --ozone-platform=x11 \
-    --user-data-dir="$HOME/profile" --user-agent="$agent" "${network[@]}" \
+    --user-data-dir="$HOME/profile" "${ua_flags[@]}" "${network[@]}" \
     --incognito --start-maximized --no-first-run --no-default-browser-check \
     --disable-sync --disable-background-networking --disable-search-engine-choice-screen \
     --disable-dev-shm-usage --disable-breakpad --disable-logging --password-store=basic &
