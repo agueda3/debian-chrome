@@ -3,6 +3,7 @@ from pathlib import Path
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
@@ -19,7 +20,18 @@ def background(width, height):
 
     path = min(BACKGROUNDS.glob("*x*.svg"), key=distance,
                default=Path("/usr/share/images/desktop-base/desktop-background"))
-    return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), width, height, False)
+    # SVG viewBox scaling can add transparent bars when both dimensions are
+    # forced. Scale along the limiting axis and crop the excess around center.
+    # Leave one pixel of bleed on each edge for fractional SVG dimensions.
+    _, source_w, source_h = GdkPixbuf.Pixbuf.get_file_info(str(path))
+    if (width + 2) * source_h >= (height + 2) * source_w:
+        target = (width + 2, -1)
+    else:
+        target = (-1, height + 2)
+    image = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), *target, True)
+    x = (image.get_width() - width) // 2
+    y = (image.get_height() - height) // 2
+    return image.new_subpixbuf(x, y, width, height)
 
 
 def warn(text):
