@@ -4,6 +4,14 @@ from src.guard import rules
 
 
 class NetworkTests(unittest.TestCase):
+    def test_warp_only_allows_the_loopback_proxy(self):
+        text = "\n".join(rules(1234, "nameserver 8.8.8.8", warp=True))
+        self.assertNotIn("8.8.8.8", text)
+        self.assertNotIn("dport 53", text)
+        self.assertIn("meta skuid 1234 jump browser", text)
+        self.assertIn('oifname "lo" ip daddr 127.0.0.1 tcp dport 40000 return\n    reject', text)
+        self.assertEqual(text.count("return"), 1)
+
     def test_only_browser_uid_and_configured_dns(self):
         text = "\n".join(rules(1234, """
           # nameserver 10.0.0.99

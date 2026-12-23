@@ -32,6 +32,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>
         输入文字
       </button>
+      <button id="copy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2"/></svg>
+        复制到本机
+      </button>
       <button id="enter">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v8a2 2 0 0 1-2 2H4m5-5-5 5 5 5"/></svg>
         回车
@@ -57,5 +61,13 @@
       <button class="primary" id="send" disabled>粘贴到远端</button>
     </footer>
   </dialog>
+
+  <dialog id="selection" aria-labelledby="selection-title">
+    <h1 id="selection-title">复制到本机</h1>
+    <p>浏览器限制了自动写入。请按 Ctrl+C、⌘C 或长按选中的文字复制。</p>
+    <textarea id="selected" aria-label="远程选中的文字" readonly spellcheck="false"></textarea>
+    <footer><button id="done" class="primary">完成</button></footer>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
 </body>
 </html>

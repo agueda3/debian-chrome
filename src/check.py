@@ -8,7 +8,8 @@ from yarl import URL
 
 
 async def check(url):
-    auth = BasicAuth("chrome", Path("/etc/debian-chrome/password").read_text().strip())
+    password = Path("/etc/debian-chrome/password").read_text(encoding="utf-8").rstrip("\n")
+    auth = BasicAuth("chrome", password, encoding="utf-8")
     async with ClientSession(timeout=ClientTimeout(total=10)) as client:
         async with client.get(url, ssl=False) as response:
             if response.status != 401:

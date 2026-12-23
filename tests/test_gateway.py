@@ -55,6 +55,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 async with self.client.get("/", auth=auth) as response:
                     self.assertEqual(response.status, 401)
 
+    async def test_custom_utf8_password(self):
+        root = Path(self.socket_path).parent
+        password = "测试密码 @!$#\\"
+        app = create_app(password, self.socket_path, root / "web", root / "novnc")
+        async with TestClient(TestServer(app)) as client:
+            auth = BasicAuth("chrome", password, encoding="utf-8")
+            async with client.get("/", auth=auth) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                await response.read()
+
     async def test_authenticated_assets(self):
         for url, name in ASSETS.items():
             with self.subTest(url=url):

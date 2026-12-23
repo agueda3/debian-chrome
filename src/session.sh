@@ -17,7 +17,8 @@ sock=/run/debian-chrome/screen.sock
 Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -noreset \
     -geometry 1440x900 -depth 24 -desktop Debian-Chrome \
     -rfbport -1 -rfbunixpath "$sock" -rfbunixmode 0660 \
-    -SecurityTypes None -AlwaysShared -MaxDisconnectionTime 600 &
+    -SecurityTypes None -AlwaysShared -MaxDisconnectionTime 600 \
+    -AcceptCutText=1 -SendCutText=1 -SendPrimary=0 -SetPrimary=0 &
 display_pid=$!
 for ((i=0; i<200; i++)); do
     kill -0 "$display_pid"
@@ -49,12 +50,21 @@ version=$(chromium --version)
 [[ $version =~ ([0-9]+)\. ]]
 agent="Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36"
 
+network=()
+case "$WARP" in
+    yes) network=(--proxy-server=socks5://127.0.0.1:40000 --disable-quic
+                 --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+                 --dns-prefetch-disable) ;;
+    no) network=(--no-proxy-server) ;;
+    *) exit 1 ;;
+esac
+
 # Keep the session bus from notifying systemd before the browser window appears.
 env -u NOTIFY_SOCKET dbus-run-session -- chromium --lang=zh-CN --ozone-platform=x11 \
-    --user-data-dir="$HOME/profile" --user-agent="$agent" \
+    --user-data-dir="$HOME/profile" --user-agent="$agent" "${network[@]}" \
     --incognito --start-maximized --no-first-run --no-default-browser-check \
     --disable-sync --disable-background-networking --disable-search-engine-choice-screen \
-    --disable-dev-shm-usage --disable-breakpad --password-store=basic &
+    --disable-dev-shm-usage --disable-breakpad --disable-logging --password-store=basic &
 browser_pid=$!
 
 # Readiness means the browser has actually mapped a window, not just that X is up.

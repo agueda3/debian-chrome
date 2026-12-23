@@ -2,6 +2,7 @@
 Description=Debian Chrome private display and browser
 After=network-online.target nftables.service
 Wants=network-online.target
+# WARP_UNIT
 PartOf=debian-chrome.service
 StartLimitIntervalSec=90
 StartLimitBurst=8
@@ -20,11 +21,14 @@ Environment=LANGUAGE=zh_CN:zh
 RuntimeDirectory=debian-chrome
 RuntimeDirectoryMode=0750
 ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
+# WARP_CHECK
 ExecStart=/bin/bash /usr/local/lib/debian-chrome/session.sh
 ExecStopPost=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py clear
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes
+StandardOutput=null
+StandardError=null
 CapabilityBoundingSet=
 PrivateTmp=disconnected
 PrivateDevices=yes

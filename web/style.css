@@ -118,3 +118,17 @@ textarea {
   resize: vertical;
 }
 footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+#notice {
+  position: fixed;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 92vw;
+  padding: 8px 16px;
+  background: var(--surface);
+  color: var(--accent);
+  border: var(--border);
+  border-radius: 10px;
+  pointer-events: none;
+}

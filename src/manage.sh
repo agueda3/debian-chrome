@@ -15,6 +15,7 @@ show_info() {
     if [[ $address == *:* ]]; then address="[$address]"; fi
     printf '\n地址  %s://%s:%s/\n账号  chrome\n密码  %s\nUA    %s\n' \
         "$scheme" "$address" "$PORT" "$(<password)" "$UA"
+    printf 'WARP  %s\n' "$WARP"
     if [[ $TLS == yes ]]; then
         echo '请先核对自签名证书指纹，再输入密码。'
         openssl x509 -in cert.pem -noout -sha256 -fingerprint
@@ -27,6 +28,9 @@ show_info() {
 
 case ${1:-help} in
     info) show_info ;;
+    warp-status)
+        if [[ $WARP == yes ]]; then bash /usr/local/lib/debian-chrome/warp.sh status
+        else echo '浏览器未配置 WARP。'; fi ;;
     status) systemctl --no-pager --full status "$service" "$session" ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
     logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
@@ -43,6 +47,7 @@ case ${1:-help} in
         fi
         systemctl disable --now "$service"
         systemctl stop "$session"
+        bash /usr/local/lib/debian-chrome/warp.sh stop
         nft destroy table inet debian_chrome
         rm -f /etc/systemd/system/debian-chrome{,-session}.service
         systemctl daemon-reload
@@ -53,5 +58,5 @@ case ${1:-help} in
         userdel dchrome
         echo '已卸载。通过 APT 安装的软件包保留，避免影响其他服务。'
         ;;
-    *) echo '用法  sudo debian-chrome {info|status|start|stop|restart|logs|reset-password|uninstall}' ;;
+    *) echo '用法  sudo debian-chrome {info|status|warp-status|start|stop|restart|logs|reset-password|uninstall}' ;;
 esac

@@ -37,13 +37,15 @@ async def relay(ws, reader, writer):
 def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path):
     if not password:
         raise ValueError("Missing password")
-    expected = BasicAuth("chrome", password).encode().encode("ascii")
+    expected = BasicAuth("chrome", password, encoding="utf-8").encode().encode("ascii")
 
     @web.middleware
     async def authenticate(request, handler):
         provided = request.headers.get("Authorization", "").encode("utf-8", "replace")
         if not hmac.compare_digest(expected, provided):
-            raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="debian-chrome"'})
+            raise web.HTTPUnauthorized(headers={
+                "WWW-Authenticate": 'Basic realm="debian-chrome", charset="UTF-8"'
+            })
         return await handler(request)
 
     async def headers(request, response):
@@ -101,7 +103,7 @@ def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path
 
 def main():
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
-    password = (credentials / "password").read_text().strip()
+    password = (credentials / "password").read_text(encoding="utf-8").rstrip("\n")
     tls = None
     if os.environ["TLS"] == "yes":
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

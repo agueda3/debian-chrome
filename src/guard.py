@@ -1,5 +1,6 @@
 """Build one nftables output filter for the dedicated browser UID."""
 from ipaddress import ip_address
+import os
 from pathlib import Path
 import pwd
 import subprocess
@@ -8,10 +9,26 @@ import sys
 TABLE = "inet debian_chrome"
 
 
-def rules(uid, resolv_conf):
+def rules(uid, resolv_conf, warp=False):
     yield f"destroy table {TABLE}"
     yield f"table {TABLE} {{"
     yield "  chain browser {"
+    if warp:
+        # No direct DNS, UDP, IPv6 or TCP. SOCKS5 resolves names on the proxy side.
+        yield '    oifname "lo" ip daddr 127.0.0.1 tcp dport 40000 return'
+        yield "    reject"
+    else:
+        yield from direct_rules(resolv_conf)
+    yield "  }"
+    # Kernel traffic without a socket UID must never enter the browser filter.
+    yield "  chain output {"
+    yield "    type filter hook output priority filter; policy accept;"
+    yield f"    meta skuid {uid} jump browser"
+    yield "  }"
+    yield "}"
+
+
+def direct_rules(resolv_conf):
     for line in resolv_conf.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[0] == "nameserver":
@@ -26,13 +43,6 @@ def rules(uid, resolv_conf):
            "169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, "
            "224.0.0.0/4, 240.0.0.0/4 } reject")
     yield "    ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } reject"
-    yield "  }"
-    # Kernel traffic without a socket UID must never enter the browser filter.
-    yield "  chain output {"
-    yield "    type filter hook output priority filter; policy accept;"
-    yield f"    meta skuid {uid} jump browser"
-    yield "  }"
-    yield "}"
 
 
 if __name__ == "__main__":
@@ -42,7 +52,9 @@ if __name__ == "__main__":
         uid = pwd.getpwnam("dchrome").pw_uid
         if not uid:
             raise SystemExit("Refusing to filter UID 0")
-        config = "\n".join(rules(uid, Path("/etc/resolv.conf").read_text())) + "\n"
+        mode = {"yes": True, "no": False}[os.environ["WARP"]]
+        dns = "" if mode else Path("/etc/resolv.conf").read_text()
+        config = "\n".join(rules(uid, dns, mode)) + "\n"
         command = ["/usr/sbin/nft", "-f", "-"]
         if sys.argv[1] == "check":
             command.insert(1, "--check")
