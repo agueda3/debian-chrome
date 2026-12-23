@@ -181,10 +181,16 @@ nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)"
     --setuid="$(id -u dchrome)" -- fcitx5-remote --check >/dev/null
 pgrep -xu dchrome fcitx5 >/dev/null
 echo "PASS  $step"
-step='launch the first browser with native UA'
+step='single click selects the first browser without opening it'
 # Chrome is the first icon when both are enabled.
-nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
-    --setuid="$(id -u dchrome)" -- xdotool mousemove 72 54 click 1
+pointer=(nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)"
+    --setuid="$(id -u dchrome)" -- xdotool mousemove 72 54)
+"${pointer[@]}" click 1
+sleep 1
+if pgrep -xu dchrome 'chrome|chromium' >/dev/null; then exit 1; fi
+echo "PASS  $step"
+step='double click opens the first browser with native UA'
+"${pointer[@]}" click --repeat 2 --delay 100 1
 python3 -I - <<'PY'
 from pathlib import Path
 import pwd

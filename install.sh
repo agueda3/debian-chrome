@@ -662,7 +662,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
     view.set_text_column(0)
     view.set_pixbuf_column(1)
     view.set_tooltip_column(3)
-    view.set_activate_on_single_click(True)
+    view.set_activate_on_single_click(False)
     view.set_item_width(92)
     for cell in view.get_cells():
         if isinstance(cell, Gtk.CellRendererText):
@@ -847,7 +847,7 @@ def check_browser():
             desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
         elif code:
             name = "Google Chrome" if app == "chrome" else "Chromium"
-            desktop.warn(f"{name} 已退出。请点击桌面图标重新打开。")
+            desktop.warn(f"{name} 已退出。请双击桌面图标重新打开。")
     return True
 
 

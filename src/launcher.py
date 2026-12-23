@@ -79,7 +79,7 @@ def check_browser():
             desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
         elif code:
             name = "Google Chrome" if app == "chrome" else "Chromium"
-            desktop.warn(f"{name} 已退出。请点击桌面图标重新打开。")
+            desktop.warn(f"{name} 已退出。请双击桌面图标重新打开。")
     return True
 
 

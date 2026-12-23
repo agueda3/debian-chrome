@@ -221,7 +221,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
     view.set_text_column(0)
     view.set_pixbuf_column(1)
     view.set_tooltip_column(3)
-    view.set_activate_on_single_click(True)
+    view.set_activate_on_single_click(False)
     view.set_item_width(92)
     for cell in view.get_cells():
         if isinstance(cell, Gtk.CellRendererText):
