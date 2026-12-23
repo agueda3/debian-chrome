@@ -204,7 +204,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
         apps.append(("chrome", "Google Chrome", Path("/opt/google/chrome/product_logo_48.png")))
     if browser in ("chromium", "both"):
         apps.append(("chromium", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"))
-    apps.append(("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
+    apps.append(("terminal", "SSH 终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))

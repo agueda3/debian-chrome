@@ -1,6 +1,7 @@
 #!/bin/bash
 # Sourced under the install lock. Only add an access path when migrating old installs.
 declare -g cfg lib bin units stage work switching documents google_state browser
+declare -g terminal_home terminal_migration
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
@@ -9,6 +10,7 @@ added_telegram=no
 added_path=no
 added_documents=no
 added_google=no
+added_terminal_home=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -21,6 +23,8 @@ program_matches() {
         cmp -s "$work/debian-chrome.service" "$units/debian-chrome.service" &&
         cmp -s "$work/debian-chrome-session.service" "$units/debian-chrome-session.service" &&
         cmp -s "$work/debian-chrome-terminal.service" "$units/debian-chrome-terminal.service" &&
+        cmp -s "$work/debian-chrome-ssh.socket" "$units/debian-chrome-ssh.socket" &&
+        cmp -s "$work/debian-chrome-ssh@.service" "$units/debian-chrome-ssh@.service" &&
         cmp -s "$work/debian-chrome-telegram.service" "$units/debian-chrome-telegram.service" &&
         diff -qr --exclude=__pycache__ --exclude=locale "$work/new" "$lib" >/dev/null
 }
@@ -39,6 +43,14 @@ finish_update() {
             mv -T "$work/old/lib" "$lib" || restored=no
             cp -p "$work/old/debian-chrome" "$bin" || restored=no
             cp -p "$work/old/"*.service "$units/" || restored=no
+            if [[ -f $work/old/debian-chrome-ssh.socket ]]; then
+                cp -p "$work/old/debian-chrome-ssh.socket" "$units/" || restored=no
+            else
+                rm -f "$units/debian-chrome-ssh.socket" || restored=no
+            fi
+            if [[ ! -f $work/old/debian-chrome-ssh@.service ]]; then
+                rm -f "$units/debian-chrome-ssh@.service" || restored=no
+            fi
             if [[ $added_terminal == yes ]]; then
                 rm -f "$units/debian-chrome-terminal.service" || restored=no
                 remove_empty_state /var/lib/debian-chrome-browser
@@ -49,7 +61,11 @@ finish_update() {
             fi
             if [[ $added_documents == yes ]]; then remove_empty_state "$documents"; fi
             if [[ $added_google == yes ]]; then remove_empty_state "$google_state"; fi
+            if [[ $added_terminal_home == yes ]]; then remove_empty_state "$terminal_home"; fi
             systemctl daemon-reload || restored=no
+        fi
+        if [[ $terminal_migration == migrated ]]; then
+            usermod -d /run/debian-chrome-terminal dchrome-term || restored=no
         fi
         if ((${#active[@]})); then
             systemctl reset-failed "${active[@]}" 2>/dev/null
@@ -95,13 +111,14 @@ update_installation() {
         scheme=https
     fi
     check_state_directories
+    check_terminal_account
     # Keep the replacement and old program on the same filesystem for renames.
     umask 077
     work=$(mktemp -d "$lib.update.XXXXXXXX")
     trap finish_update EXIT
     trap 'exit 130' HUP INT TERM
     stage_program
-    if [[ -f $cfg/access-path ]] && program_matches; then
+    if [[ -f $cfg/access-path && $terminal_migration == none ]] && program_matches; then
         echo '当前已是最新版本，无需重启。'
         return
     fi
@@ -117,12 +134,14 @@ update_installation() {
         fail '网页入口仍在运行，但浏览器未就绪。请稍后重试，或先停止服务再更新。'
     fi
     WARP="$warp" python3 -I "$stage/guard.py" check
-    check_terminal_account
     install_desktop_dependencies
     ensure_browsers "$browser"
     lib="$work/new" install_editor_locale
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
+    for unit in debian-chrome-ssh.socket debian-chrome-ssh@.service; do
+        if [[ -f $units/$unit ]]; then cp -p "$units/$unit" "$work/old/"; fi
+    done
     if [[ -f $units/debian-chrome-terminal.service ]]; then
         cp -p "$units/debian-chrome-terminal.service" "$work/old/"
     fi
@@ -145,14 +164,17 @@ update_installation() {
         added_telegram=yes
     fi
     systemctl stop debian-chrome.service debian-chrome-session.service
+    migrate_terminal_home
     mv -T "$lib" "$work/old/lib"
     mv -T "$work/new" "$lib"
     install -m 755 "$work/debian-chrome" "$bin"
     install -m 644 "$work"/debian-chrome{,-session,-terminal,-telegram}.service "$units/"
+    install -m 644 "$work"/debian-chrome-ssh{.socket,@.service} "$units/"
     systemctl daemon-reload
     if ((${#active[@]})); then
         if [[ ! -e $documents && ! -L $documents ]]; then added_documents=yes; fi
         if [[ ! -e $google_state && ! -L $google_state ]]; then added_google=yes; fi
+        if [[ ! -e $terminal_home && ! -L $terminal_home ]]; then added_terminal_home=yes; fi
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
         terminal_ready

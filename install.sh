@@ -13,6 +13,8 @@ bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 documents=/var/lib/debian-chrome-documents
 google_state=/var/lib/debian-chrome-google
+terminal_home=/var/lib/debian-chrome-terminal
+terminal_migration=none
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
 terminal_admin=no
@@ -40,7 +42,7 @@ Debian 13 虚拟桌面
                        [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
                        [--path random|自定义目录]
 未指定的选项将交互询问。--defaults 使用 Google Chrome、原生 UA、随机端口和 HTTPS，关闭 WARP。
-终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
+终端默认免密 SSH 登录本机普通账号。安装时或菜单 12 可选择 sudo su 或直接登录 root。
 新安装默认保留浏览器资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
@@ -218,14 +220,15 @@ choose_terminal_admin() {
     local reply
     terminal_admin=no
     if [[ $defaults == yes ]]; then return; fi
-    echo '终端可以直接操作本机 VPS。授权免密 sudo su 后，所有能访问桌面的人均可取得 root。'
+    echo '双击终端会自动 SSH 登录本机。默认登录普通账号。免密 sudo su 或直登 root 均会让所有桌面使用者获得 VPS 的完整控制权。'
     echo '请只向自己的 IP 开放 HTTPS，并使用独立强密码。'
     while :; do
-        prompt '允许终端免密执行 sudo su？[y/N]：'
+        prompt 'SSH 终端权限 [回车普通账号，y 允许免密 sudo su，输入 root 直登 root]：'
         case ${reply,,} in
             ''|n|no) return ;;
             y|yes) terminal_admin=yes; return ;;
-            *) echo '请输入 y 或 n。' ;;
+            root) terminal_admin=root; return ;;
+            *) echo '请输入 n、y 或 root。' ;;
         esac
     done
 }
@@ -271,12 +274,12 @@ install_editor_locale() {
 }
 
 check_state_directory() {
-    local directory=$1 name=$2
+    local directory=$1 name=$2 template=${3:-session} owner=${4:-dchrome:dchrome}
     # systemd can change ownership recursively when adopting a StateDirectory.
     if [[ ! -e $directory && ! -L $directory ]]; then return; fi
-    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $directory || -L $directory ||
-          $(stat -c '%U:%G' -- "$directory") != dchrome:dchrome ]] ||
-        ! grep -Fxq "StateDirectory=$name" "$lib/session.service" ||
+    if [[ ! -f $cfg/managed || ! -f $lib/$template.service || -L $lib/$template.service ||
+          ! -d $directory || -L $directory || $(stat -c '%U:%G' -- "$directory") != "$owner" ]] ||
+        ! grep -Fxq "StateDirectory=$name" "$lib/$template.service" ||
         mountpoint -q -- "$directory"; then
         fail "无法确认资料目录归属，请先检查 $directory。"
     fi
@@ -285,9 +288,40 @@ check_state_directory() {
 check_state_directories() {
     check_state_directory "$documents" debian-chrome-documents
     check_state_directory "$google_state" debian-chrome-google
+    check_state_directory "$terminal_home" debian-chrome-terminal terminal dchrome-term:dchrome
+}
+
+check_terminal_home() {
+    case $(getent passwd dchrome-term | cut -d: -f6) in
+        "$terminal_home") terminal_migration=none ;;
+        /run/debian-chrome-terminal) terminal_migration=pending ;;
+        *) fail '终端家目录不匹配，请检查 dchrome-term。' ;;
+    esac
+}
+
+migrate_terminal_home() {
+    if [[ $terminal_migration == pending ]]; then
+        # The old runtime directory contains transient files, including a FIFO.
+        usermod -d "$terminal_home" dchrome-term
+        terminal_migration=migrated
+    fi
 }
 
 check_terminal_account() {
+    local file
+    [[ -x /usr/sbin/sshd && -x /usr/bin/ssh && -x /usr/bin/ssh-keygen &&
+       -x /usr/lib/systemd/systemd-ssh-proxy ]] ||
+        fail '本机 SSH 终端需要 Debian 的 openssh-server、openssh-client 和 systemd。请先确认这些组件可用。'
+    for file in ssh.socket ssh@.service; do
+        if [[ -L $units/debian-chrome-$file || ( -e $units/debian-chrome-$file &&
+              ( ! -f $cfg/managed || ! -f $lib/$file ) ) ]]; then
+            fail "发现非本项目的 SSH 单元，请检查 $units/debian-chrome-$file。"
+        fi
+    done
+    if [[ ( -e /run/debian-chrome-ssh || -L /run/debian-chrome-ssh ) &&
+          ( ! -f $cfg/managed || ! -f $lib/ssh.socket ) ]]; then
+        fail '本机 SSH 套接字目录已被占用，请检查 /run/debian-chrome-ssh。'
+    fi
     if [[ -f $units/debian-chrome-telegram.service && -f $lib/telegram.service ]]; then
         [[ $(id -u dchrome-tg) != 0 && $(id -gn dchrome-tg) == dchrome-tg ]] ||
             fail 'Telegram 账号不匹配，请检查 dchrome-tg。'
@@ -296,19 +330,21 @@ check_terminal_account() {
            -e /run/debian-chrome-telegram ]]; then
         fail '发现已有的同名 Telegram 账号、数据或服务，已取消操作。'
     fi
-    if [[ -e $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
-        [[ $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term &&
-           $(getent passwd dchrome-term | cut -d: -f6) == /run/debian-chrome-terminal ]] ||
+    if [[ -f $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
+        [[ -f $cfg/managed && ! -L $units/debian-chrome-terminal.service && ! -L $lib/terminal.service &&
+           $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term ]] ||
             fail '终端专用账号不匹配，请检查 dchrome-term。'
+        check_terminal_home
     elif getent passwd dchrome-term >/dev/null || getent group dchrome-term >/dev/null ||
          [[ -e $sudo_rule || -L $sudo_rule || -e $units/debian-chrome-terminal.service ||
+            -L $units/debian-chrome-terminal.service || -e $terminal_home || -L $terminal_home ||
             -e /run/debian-chrome-terminal || -e /var/lib/debian-chrome-browser ]]; then
         fail '发现已有的同名终端账号、授权或服务，已取消操作。'
     fi
 }
 
 create_terminal_account() {
-    useradd --system --user-group --no-create-home --home-dir /run/debian-chrome-terminal \
+    useradd --system --user-group --no-create-home --home-dir "$terminal_home" \
         --shell /bin/bash dchrome-term
 }
 
@@ -645,7 +681,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
         apps.append(("chrome", "Google Chrome", Path("/opt/google/chrome/product_logo_48.png")))
     if browser in ("chromium", "both"):
         apps.append(("chromium", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"))
-    apps.append(("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
+    apps.append(("terminal", "SSH 终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))
@@ -998,7 +1034,9 @@ clock_padding = 10 0
 DCHROME_TINT2RC
     cat > "$stage/terminal.service" <<'DCHROME_TERMINAL_SERVICE'
 [Unit]
-Description=Debian Chrome local terminal
+Description=Debian Chrome SSH terminal
+Requires=debian-chrome-ssh.socket
+After=debian-chrome-ssh.socket
 PartOf=debian-chrome-session.service
 BindsTo=debian-chrome-session.service
 After=debian-chrome-session.service
@@ -1009,13 +1047,15 @@ User=dchrome-term
 Group=dchrome
 RuntimeDirectory=debian-chrome-terminal
 RuntimeDirectoryMode=0750
-WorkingDirectory=/run/debian-chrome-terminal
-Environment=HOME=/run/debian-chrome-terminal SHELL=/bin/bash LANG=C.UTF-8
+StateDirectory=debian-chrome-terminal
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/debian-chrome-terminal
+Environment=HOME=/var/lib/debian-chrome-terminal SHELL=/bin/bash LANG=C.UTF-8
 UMask=0077
 ExecStart=/bin/bash /usr/local/lib/debian-chrome/terminal.sh
 Restart=on-failure
 RestartSec=2
-# Hang up interactive shells and reap the whole session, including sudo children.
+# Closing the local SSH clients hangs up the corresponding login terminals.
 KillMode=control-group
 SendSIGHUP=yes
 TimeoutStopSec=5
@@ -1023,6 +1063,20 @@ DCHROME_TERMINAL_SERVICE
     cat > "$stage/terminal.sh" <<'DCHROME_TERMINAL_SH'
 #!/bin/bash
 set -euo pipefail
+
+if [[ ${1:-} == login ]]; then
+    # sshd starts the account's own login shell, with a real PTY and PAM session.
+    if /usr/bin/ssh -F /run/debian-chrome-ssh/ssh_config -tt desktop-local; then
+        exit 0
+    else
+        status=$?
+        if [[ $status == 255 ]]; then
+            printf '\n本机 SSH 连接失败。请从独立 SSH 运行 debian-chrome logs 检查服务。\n按回车关闭。'
+            read -r || :
+        fi
+        exit "$status"
+    fi
+fi
 
 # A local display number selects the X11 Unix socket across private /tmp mounts.
 display_file=/run/debian-chrome/display
@@ -1036,7 +1090,6 @@ if [[ ! -f $display_file || -L $display_file || ! -f $XAUTHORITY || -L $XAUTHORI
 fi
 export DISPLAY
 export XMODIFIERS=@im=fcitx
-export PS1='\u@\h:\w\$ '
 
 fifo=/run/debian-chrome-terminal/open
 mkfifo -m 0620 "$fifo"
@@ -1045,13 +1098,22 @@ while [[ -p $fifo && ! -L $fifo ]]; do
     if ! IFS= read -r -n 5 request < "$fifo" || [[ $request != open ]]; then
         continue
     fi
-    /usr/bin/xterm -class DChromeTerminal -title 终端 -u8 -tn xterm-256color \
+    # Seed the ordinary account as that user, never write a user-owned file as root.
+    if [[ ! -e $HOME/.desktop-initialized ]]; then
+        for file in .profile .bashrc .bash_logout; do
+            if [[ -f /etc/skel/$file && ! -e $HOME/$file && ! -L $HOME/$file ]]; then
+                cp -n "/etc/skel/$file" "$HOME/$file" || :
+            fi
+        done
+        touch "$HOME/.desktop-initialized"
+    fi
+    /usr/bin/xterm -class DChromeTerminal -title 'SSH 终端' -u8 -tn xterm-256color \
         -fa 'DejaVu Sans Mono' -fd 'Noto Sans Mono CJK SC' -fs 12 \
         -bg '#111827' -fg '#e5e7eb' -cr '#67e8f9' -b 12 -sl 5000 \
         -xrm '*utf8Title: true' -xrm '*color4: #60a5fa' \
         -xrm '*inputMethod: fcitx' -xrm '*preeditType: OverTheSpot,Root' \
         -xrm '*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)\nCtrl Shift <Key>c: copy-selection(CLIPBOARD)' \
-        -e /bin/bash --noprofile --norc -i || :
+        -e /bin/bash /usr/local/lib/debian-chrome/terminal.sh login || :
 done
 DCHROME_TERMINAL_SH
     cat > "$stage/telegram.service" <<'DCHROME_TELEGRAM_SERVICE'
@@ -1160,6 +1222,114 @@ while IFS= read -r -n 5 request <&3; do
     fi
 done
 DCHROME_TELEGRAM_SH
+    cat > "$stage/ssh.sh" <<'DCHROME_SSH_SH'
+#!/bin/bash
+# Called by the local Unix socket unit as root. No TCP listener or global SSH changes.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+dir=/run/debian-chrome-ssh
+if [[ -e $dir || -L $dir ]]; then
+    [[ -d $dir && ! -L $dir && $(stat -c %u:%g:%a "$dir") == 0:0:755 ]] || exit 1
+else
+    install -d -m 0755 "$dir"
+fi
+cd "$dir"
+case ${1:-} in
+    clean|prepare) rm -f host host.pub client client.pub known_hosts sshd_config ssh_config ;;
+    *) exit 1 ;;
+esac
+if [[ $1 == clean ]]; then
+    rmdir "$dir" 2>/dev/null || :
+    exit 0
+fi
+
+login=dchrome-term
+permit_root=no
+if [[ -f /etc/debian-chrome/terminal-root ]]; then
+    login=root
+    permit_root=prohibit-password
+fi
+# Keys are scoped to this socket's lifetime. The desktop never receives the host key.
+ssh-keygen -q -t ed25519 -N '' -C desktop-host -f host
+ssh-keygen -q -t ed25519 -N '' -C desktop-client -f client
+printf 'desktop-local %s\n' "$(<host.pub)" > known_hosts
+chown dchrome-term:dchrome-term client
+chmod 0600 client host
+chmod 0644 client.pub known_hosts
+cat > sshd_config <<EOF
+HostKey $dir/host
+AuthorizedKeysFile $dir/client.pub
+AllowUsers $login
+PermitRootLogin $permit_root
+UsePAM yes
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+DisableForwarding yes
+PermitUserRC no
+PermitUserEnvironment no
+PermitTTY yes
+PrintMotd no
+SetEnv DEBIAN_CHROME_SSH=1 LANG=C.UTF-8
+EOF
+
+cat > ssh_config <<EOF
+Host desktop-local
+    User $login
+    ProxyCommand /usr/lib/systemd/systemd-ssh-proxy unix$dir/console.sock %p
+    ProxyUseFdpass yes
+    IdentityFile $dir/client
+    IdentitiesOnly yes
+    IdentityAgent none
+    BatchMode yes
+    StrictHostKeyChecking yes
+    UserKnownHostsFile $dir/known_hosts
+    GlobalKnownHostsFile /dev/null
+    CheckHostIP no
+    UpdateHostKeys no
+    ConnectTimeout 12
+EOF
+chmod 0644 ssh_config
+# Debian sshd needs its privilege separation directory even when ssh.service is stopped.
+if [[ ! -d /run/sshd ]]; then install -d -m 0755 /run/sshd; fi
+/usr/sbin/sshd -t -f "$dir/sshd_config"
+DCHROME_SSH_SH
+    cat > "$stage/ssh.socket" <<'DCHROME_SSH_SOCKET'
+[Unit]
+Description=Local SSH socket for the Debian Chrome terminal
+PartOf=debian-chrome-terminal.service
+StopWhenUnneeded=yes
+
+[Socket]
+ExecStartPre=/bin/bash /usr/local/lib/debian-chrome/ssh.sh prepare
+ListenStream=/run/debian-chrome-ssh/console.sock
+SocketUser=dchrome-term
+SocketMode=0600
+Accept=yes
+MaxConnections=12
+RemoveOnStop=yes
+ExecStopPost=/bin/bash /usr/local/lib/debian-chrome/ssh.sh clean
+DCHROME_SSH_SOCKET
+    cat > "$stage/ssh@.service" <<'DCHROME_SSH_AT_SERVICE'
+[Unit]
+Description=Local Debian Chrome SSH session
+CollectMode=inactive-or-failed
+StopPropagatedFrom=debian-chrome-ssh.socket
+After=debian-chrome-ssh.socket
+
+[Service]
+# Debian's inetd-style sshd can return 255 even after a completed PTY session.
+SuccessExitStatus=255
+ExecStart=/usr/sbin/sshd -i -e -f /run/debian-chrome-ssh/sshd_config
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=control-group
+TimeoutStopSec=5
+DCHROME_SSH_AT_SERVICE
     cat > "$stage/guard.py" <<'DCHROME_GUARD_PY'
 """Build one nftables output filter for the dedicated browser UID."""
 from ipaddress import ip_address
@@ -1730,6 +1900,7 @@ DCHROME_EXTENSION_TRANSLATE_JS
 #!/bin/bash
 # Sourced under the install lock. Only add an access path when migrating old installs.
 declare -g cfg lib bin units stage work switching documents google_state browser
+declare -g terminal_home terminal_migration
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
@@ -1738,6 +1909,7 @@ added_telegram=no
 added_path=no
 added_documents=no
 added_google=no
+added_terminal_home=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -1750,6 +1922,8 @@ program_matches() {
         cmp -s "$work/debian-chrome.service" "$units/debian-chrome.service" &&
         cmp -s "$work/debian-chrome-session.service" "$units/debian-chrome-session.service" &&
         cmp -s "$work/debian-chrome-terminal.service" "$units/debian-chrome-terminal.service" &&
+        cmp -s "$work/debian-chrome-ssh.socket" "$units/debian-chrome-ssh.socket" &&
+        cmp -s "$work/debian-chrome-ssh@.service" "$units/debian-chrome-ssh@.service" &&
         cmp -s "$work/debian-chrome-telegram.service" "$units/debian-chrome-telegram.service" &&
         diff -qr --exclude=__pycache__ --exclude=locale "$work/new" "$lib" >/dev/null
 }
@@ -1768,6 +1942,14 @@ finish_update() {
             mv -T "$work/old/lib" "$lib" || restored=no
             cp -p "$work/old/debian-chrome" "$bin" || restored=no
             cp -p "$work/old/"*.service "$units/" || restored=no
+            if [[ -f $work/old/debian-chrome-ssh.socket ]]; then
+                cp -p "$work/old/debian-chrome-ssh.socket" "$units/" || restored=no
+            else
+                rm -f "$units/debian-chrome-ssh.socket" || restored=no
+            fi
+            if [[ ! -f $work/old/debian-chrome-ssh@.service ]]; then
+                rm -f "$units/debian-chrome-ssh@.service" || restored=no
+            fi
             if [[ $added_terminal == yes ]]; then
                 rm -f "$units/debian-chrome-terminal.service" || restored=no
                 remove_empty_state /var/lib/debian-chrome-browser
@@ -1778,7 +1960,11 @@ finish_update() {
             fi
             if [[ $added_documents == yes ]]; then remove_empty_state "$documents"; fi
             if [[ $added_google == yes ]]; then remove_empty_state "$google_state"; fi
+            if [[ $added_terminal_home == yes ]]; then remove_empty_state "$terminal_home"; fi
             systemctl daemon-reload || restored=no
+        fi
+        if [[ $terminal_migration == migrated ]]; then
+            usermod -d /run/debian-chrome-terminal dchrome-term || restored=no
         fi
         if ((${#active[@]})); then
             systemctl reset-failed "${active[@]}" 2>/dev/null
@@ -1824,13 +2010,14 @@ update_installation() {
         scheme=https
     fi
     check_state_directories
+    check_terminal_account
     # Keep the replacement and old program on the same filesystem for renames.
     umask 077
     work=$(mktemp -d "$lib.update.XXXXXXXX")
     trap finish_update EXIT
     trap 'exit 130' HUP INT TERM
     stage_program
-    if [[ -f $cfg/access-path ]] && program_matches; then
+    if [[ -f $cfg/access-path && $terminal_migration == none ]] && program_matches; then
         echo '当前已是最新版本，无需重启。'
         return
     fi
@@ -1846,12 +2033,14 @@ update_installation() {
         fail '网页入口仍在运行，但浏览器未就绪。请稍后重试，或先停止服务再更新。'
     fi
     WARP="$warp" python3 -I "$stage/guard.py" check
-    check_terminal_account
     install_desktop_dependencies
     ensure_browsers "$browser"
     lib="$work/new" install_editor_locale
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
+    for unit in debian-chrome-ssh.socket debian-chrome-ssh@.service; do
+        if [[ -f $units/$unit ]]; then cp -p "$units/$unit" "$work/old/"; fi
+    done
     if [[ -f $units/debian-chrome-terminal.service ]]; then
         cp -p "$units/debian-chrome-terminal.service" "$work/old/"
     fi
@@ -1874,14 +2063,17 @@ update_installation() {
         added_telegram=yes
     fi
     systemctl stop debian-chrome.service debian-chrome-session.service
+    migrate_terminal_home
     mv -T "$lib" "$work/old/lib"
     mv -T "$work/new" "$lib"
     install -m 755 "$work/debian-chrome" "$bin"
     install -m 644 "$work"/debian-chrome{,-session,-terminal,-telegram}.service "$units/"
+    install -m 644 "$work"/debian-chrome-ssh{.socket,@.service} "$units/"
     systemctl daemon-reload
     if ((${#active[@]})); then
         if [[ ! -e $documents && ! -L $documents ]]; then added_documents=yes; fi
         if [[ ! -e $google_state && ! -L $google_state ]]; then added_google=yes; fi
+        if [[ ! -e $terminal_home && ! -L $terminal_home ]]; then added_terminal_home=yes; fi
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
         terminal_ready
@@ -2153,8 +2345,11 @@ show_info() {
     show_endpoint
     printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
     printf '浏览器  %s\n' "$(browser_label "$browser")"
-    if [[ -e $sudo_rule ]]; then echo '终端免密 sudo su 已开启，登录桌面即可获得 root 权限。'
-    else echo '终端免密 sudo su 已关闭。'; fi
+    case $(terminal_mode) in
+        root) echo '警告！SSH 终端直接登录本机 root。' ;;
+        yes) echo 'SSH 终端登录普通账号，可免密执行 sudo su 取得 root 权限。' ;;
+        no) echo 'SSH 终端登录普通账号 dchrome-term。' ;;
+    esac
 }
 
 confirm() {
@@ -2194,8 +2389,11 @@ menu() {
         ssl_label=关闭 warp_label=关闭
         if [[ $tls == yes ]]; then ssl_label=开启; fi
         if [[ $warp == yes ]]; then warp_label=开启; fi
-        admin_label=关闭
-        if [[ -e $sudo_rule ]]; then admin_label=开启; fi
+        case $(terminal_mode) in
+            root) admin_label='直登 root' ;;
+            yes) admin_label='免密 sudo su' ;;
+            no) admin_label='普通账号' ;;
+        esac
         printf '网页入口 %s    桌面 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
         printf '  1  修改浏览器 UA    [%s]\n' "$platform"
         printf '  2  修改访问端口     [%s]\n' "$port"
@@ -2216,7 +2414,7 @@ menu() {
             telegram_label=临时
             if [[ $telegram_persist == yes ]]; then telegram_label=保留登录; fi
         fi
-        printf ' 12  终端免密 sudo su [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
+        printf ' 12  SSH 终端登录权限 [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
         printf ' 14  浏览器资料       [%s]\n 15  修改访问目录\n' "$storage"
         printf ' 16  安装或切换浏览器 [%s]\n  0  退出\n\n' "$(browser_label "$browser")"
         read -rp '请选择 [0-16]：' choice || return 0
@@ -2258,8 +2456,6 @@ select_change() {
     case "$1" in
         browser)
             [[ -f $lib/browsers.sh ]] || fail '请先在菜单选择 10 完成桌面升级。'
-            # shellcheck source=src/browsers.sh
-            source "$lib/browsers.sh"
             printf '当前显示  %s\n' "$(browser_label "$browser")"
             echo '  1  Google Chrome 官方稳定版'
             echo '  2  Chromium'
@@ -2268,13 +2464,9 @@ select_change() {
             read -rp '请选择 [0 返回]：' reply || exit 0
             case $reply in ''|0) exit 0 ;; esac
             browser_choice "$reply" || fail '无效的浏览器选项。'
-            if [[ $browser == "$DESKTOP_BROWSER" ]]; then
-                ensure_browsers "$browser"
-                echo '浏览器选择未改变。'
-                exit 0
-            fi
-            confirm "切换到 $(browser_label "$browser") 会重启桌面并清空临时会话。请先保存工作，继续吗？"
-            ensure_browsers "$browser" ;;
+            if [[ $browser != "$DESKTOP_BROWSER" ]]; then
+                confirm "切换到 $(browser_label "$browser") 会重启桌面并清空临时会话。请先保存工作，继续吗？"
+            fi ;;
         path)
             [[ -f access-path ]] || fail '请先在菜单选择 10 完成升级。'
             read -rp '输入新访问目录 [回车随机]：' reply || exit 0
@@ -2303,8 +2495,7 @@ select_change() {
             fi
             if [[ $chrome_persist == "$CHROME_PERSIST" && $telegram == "$TELEGRAM" &&
                   $telegram_persist == "$TELEGRAM_PERSIST" ]]; then echo '设置未改变。'; exit 0; fi
-            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？'
-            if [[ $1 == telegram && $telegram == yes ]]; then install_telegram; fi ;;
+            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？' ;;
         ua)
             read -rp '1 Windows  2 macOS  3 Linux  4 原生（跟随浏览器）  0 返回：' reply || exit 0
             case ${reply,,} in
@@ -2394,6 +2585,17 @@ restore_on_exit() {
 
 apply_change() {
     local action=$1
+    if [[ $action == browser ]]; then
+        # shellcheck source=src/browsers.sh
+        source "$lib/browsers.sh"
+        ensure_browsers "$browser"
+        if [[ $browser == "$DESKTOP_BROWSER" ]]; then
+            echo '浏览器选择未改变。'
+            return
+        fi
+    elif [[ $action == telegram && $telegram == yes ]]; then
+        install_telegram
+    fi
     target=$service
     case $action in ua|warp|telegram|storage|browser) target=$session ;; esac
     running=no
@@ -2455,21 +2657,68 @@ apply_change() {
 }
 
 toggle_admin() {
-    [[ -f $lib/terminal.service ]] || fail '请先在菜单选择 10 完成桌面升级。'
-    if [[ -e $sudo_rule ]]; then
-        confirm '关闭免密 sudo su 并结束当前终端会话吗？'
-        set_terminal_admin no
-        systemctl try-restart debian-chrome-terminal.service
-        echo '已关闭终端免密 sudo su。'
-    else
+    local reply mode
+    [[ -f $lib/ssh.socket ]] || fail '请先在菜单选择 10 完成桌面升级。'
+    echo '双击 SSH 终端即可免密登录本机，不改变对外的 SSH 登录设置。'
+    echo '  1  普通账号 dchrome-term'
+    echo '  2  普通账号，可免密执行 sudo su'
+    echo '  3  直接登录 root'
+    read -rp '选择账号模式 [0 返回]：' reply || exit 0
+    case $reply in
+        1) mode=no ;;
+        2) mode=yes ;;
+        3) mode=root ;;
+        ''|0) exit 0 ;;
+        *) fail '无效的账号模式。' ;;
+    esac
+    [[ $mode != "$(terminal_mode)" ]] || { echo '账号模式未改变。'; return; }
+    if [[ $mode != no ]]; then
         echo '警告！能访问桌面的人都能取得这台 VPS 的完整 root 权限。'
         echo '请使用独立强密码、HTTPS，并在防火墙中仅放行自己的 IP。'
         if [[ $tls == no ]]; then echo '危险！当前使用 HTTP，密码及终端内容将以明文传输。'; fi
-        confirm '确定允许桌面终端免密执行 sudo su 吗？'
-        set_terminal_admin yes
-        echo '已开启。在桌面的终端中执行 sudo su 即可。'
     fi
+    confirm '确认切换权限并关闭当前桌面 SSH 会话吗？'
+    set_terminal_admin "$mode"
+    # The caller may itself be connected through this socket.
+    systemctl --no-block try-restart debian-chrome-terminal.service
+    echo '权限已保存。请重新双击 SSH 终端登录。'
 }
+
+desktop_ssh() {
+    [[ $desktop_worker == no ]] || return 1
+    if [[ ${DEBIAN_CHROME_SSH:-} == 1 ||
+          ${SSH_CONNECTION:-} == *' /run/debian-chrome-ssh/console.sock '* ]]; then
+        return 0
+    fi
+    # sudo can remove the SSH variables. PAM moves even the sshd-session
+    # parent to a login scope, but systemd still knows its per-connection PID.
+    local pid=$$ parent servers
+    servers=$(systemctl show --value -p MainPID 'debian-chrome-ssh@*.service' 2>/dev/null) || return 1
+    [[ -n $servers ]] || return 1
+    while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
+        if grep -Fxq "$pid" <<< "$servers"; then return 0; fi
+        parent=$(awk '$1 == "PPid:" {print $2; exit}' "/proc/$pid/status" 2>/dev/null) || break
+        [[ $parent != "$pid" ]] || break
+        pid=$parent
+    done
+    return 1
+}
+
+desktop_job() (
+    local output rc=0
+    echo '正在由独立服务执行。桌面断开后操作会继续，请稍后重新连接。'
+    # --pipe passes the original file descriptors. Keep the flock open across
+    # the handoff, and never tie worker output to a dying SSH terminal or journal.
+    if [[ $1 == update ]]; then exec 9<>/dev/null; fi
+    output=$(mktemp /run/debian-chrome-result.XXXXXXXX)
+    exec 7<"$output"
+    exec 8>"$output"
+    rm -f -- "$output"
+    systemd-run --quiet --collect --wait --pipe --service-type=exec --expand-environment=no \
+        "$bin" --desktop-job "$@" <&9 >&8 2>&1 || rc=$?
+    cat <&7
+    return "$rc"
+)
 
 update() {
     echo '正在检查 GitHub 上 agueda3/debian-chrome 的 main 分支…'
@@ -2483,10 +2732,14 @@ update() {
 }
 
 uninstall() {
-    local directory remove_state=()
+    local directory remove_state=() terminal_home=/var/lib/debian-chrome-terminal
     if [[ ${1:-} != --yes ]]; then
-        read -rp '将永久删除桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
+        read -rp '将永久删除终端家目录、桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
+    fi
+    if desktop_ssh; then
+        desktop_job uninstall
+        return
     fi
     for directory in /var/lib/debian-chrome-{documents,google}; do
         if [[ -f $cfg/managed && -f $lib/session.service && ( -e $directory || -L $directory ) ]] &&
@@ -2498,13 +2751,30 @@ uninstall() {
             remove_state+=("$directory")
         fi
     done
+    if [[ -e $terminal_home || -L $terminal_home ]]; then
+        if [[ ! -f $cfg/managed || ! -f $lib/terminal.service || -L $lib/terminal.service ||
+              ! -d $terminal_home || -L $terminal_home ||
+              $(getent passwd dchrome-term | cut -d: -f6) != "$terminal_home" ||
+              $(stat -c '%U:%G' -- "$terminal_home") != dchrome-term:dchrome ]] ||
+            ! grep -Fxq 'StateDirectory=debian-chrome-terminal' "$lib/terminal.service" ||
+            mountpoint -q -- "$terminal_home"; then
+            fail "无法确认终端家目录归属，请先检查 $terminal_home。"
+        fi
+    else
+        terminal_home=''
+    fi
     systemctl disable --now "$service"
     systemctl stop "$session"
     for directory in "${remove_state[@]}"; do rm -rf --one-file-system -- "$directory"; done
     if [[ -f $lib/terminal.service ]]; then
         set_terminal_admin no
         systemctl stop debian-chrome-terminal.service
+        if [[ -f $lib/ssh.socket ]]; then
+            systemctl stop debian-chrome-ssh.socket
+            rm -f "$units"/debian-chrome-ssh{.socket,@.service}
+        fi
         rm -f /etc/systemd/system/debian-chrome-terminal.service
+        if [[ -n $terminal_home ]]; then rm -rf --one-file-system -- "$terminal_home"; fi
         userdel dchrome-term
         rm -rf /var/lib/debian-chrome-browser
     fi
@@ -2526,12 +2796,36 @@ uninstall() {
     echo '已卸载。通过 APT 安装的软件包保留，避免影响其他服务。'
 }
 
+desktop_worker=no
 case ${1:-menu} in
     menu) menu; exit 0 ;;
-    update) update; exit 0 ;;
+    update)
+        if desktop_ssh; then desktop_job update; else update; fi
+        exit 0 ;;
+    --desktop-job)
+        desktop_worker=yes
+        # Updates take the lock inside the downloaded installer, as usual.
+        if [[ ${2:-} == update ]]; then update; exit 0; fi
+        exec 9<&0 </dev/null
+        [[ /proc/self/fd/9 -ef /run/debian-chrome-install.lock ]] || fail '缺少管理锁。'
+        flock -n 9 || fail '已有安装或设置操作正在进行。'
+        load_config
+        case ${2:-}:${3:-} in
+            uninstall:) uninstall --yes; exit 0 ;;
+            ua:windows|ua:macos|ua:linux|ua:native) ua=$3 ;;
+            browser:chrome|browser:chromium|browser:both) browser=$3 ;;
+            storage:yes|storage:no|storage:private) chrome_persist=$3 ;;
+            telegram:yes|telegram:no)
+                [[ ${4:-} =~ ^(yes|no)$ ]] || fail 'Telegram 选项无效。'
+                telegram=$3 telegram_persist=$4 ;;
+            warp:yes|warp:no) warp=$3 ;;
+            *) fail '后台操作无效。' ;;
+        esac
+        apply_change "$2"
+        exit 0 ;;
     info|logs|status|warp-status) ;;
     ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path|browser)
-        exec 9>/run/debian-chrome-install.lock
+        exec 9<>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
     *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path|browser]'; exit 0 ;;
 esac
@@ -2550,8 +2844,23 @@ case "$1" in
     warp-status) warp_status ;;
     status) systemctl --no-pager --full status "$service" "$session" debian-chrome-terminal ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
-    logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    ua|port|ssl|password|reset-password|warp|telegram|storage|path|browser) select_change "$1"; apply_change "$1" ;;
+    logs) journalctl -u "$service" -u "$session" -u debian-chrome-terminal -u debian-chrome-ssh.socket \
+            -u 'debian-chrome-ssh@*.service' -n 80 --no-pager ;;
+    ua|warp|telegram|storage|browser)
+        select_change "$1"
+        if desktop_ssh; then
+            # Pass only confirmed choices. Credentials and the access URL stay local.
+            case "$1" in
+                ua) desktop_job ua "$ua" ;;
+                warp) desktop_job warp "$warp" ;;
+                telegram) desktop_job telegram "$telegram" "$telegram_persist" ;;
+                storage) desktop_job storage "$chrome_persist" ;;
+                browser) desktop_job browser "$browser" ;;
+            esac
+        else
+            apply_change "$1"
+        fi ;;
+    port|ssl|password|reset-password|path) select_change "$1"; apply_change "$1" ;;
     uninstall) uninstall "${2:-}" ;;
 esac
 DCHROME_MANAGE_SH
@@ -2647,6 +2956,7 @@ terminal_ready() {
     local i
     for ((i=0; i<80; i++)); do
         if [[ -p /run/debian-chrome-terminal/open && -S /run/debian-chrome/clear.sock &&
+              ( ! -f $lib/ssh.socket || -S /run/debian-chrome-ssh/console.sock ) &&
               -S /run/debian-chrome-telegram/clear.sock ]] &&
             systemctl is-active -q debian-chrome-terminal; then
             if [[ ${telegram:-no} != yes || -p /run/debian-chrome-telegram/open ]]; then return 0; fi
@@ -2657,15 +2967,28 @@ terminal_ready() {
     return 1
 }
 
+terminal_mode() {
+    if [[ -f $cfg/terminal-root ]]; then echo root
+    elif [[ -f $sudo_rule ]]; then echo yes
+    else echo no; fi
+}
+
 set_terminal_admin() {
     local file
     if [[ $1 == no ]]; then
-        rm -f "$sudo_rule"
+        rm -f "$sudo_rule" "$cfg/terminal-root"
         return
     fi
     [[ -f $lib/terminal.service && -f $units/debian-chrome-terminal.service &&
        $(id -gn dchrome-term) == dchrome-term && $(id -u dchrome-term) != 0 ]] ||
         fail '请先完整更新桌面。'
+    if [[ $1 == root ]]; then
+        [[ -f $lib/ssh.socket ]] || fail '请先选择 10 更新 SSH 终端。'
+        rm -f "$sudo_rule"
+        install -m 600 /dev/null "$cfg/terminal-root"
+        return
+    fi
+    [[ $1 == yes ]] || fail '无效的 SSH 账号模式。'
     file=$(mktemp /etc/sudoers.d/.debian-chrome.XXXXXXXX)
     printf '%s\n' 'dchrome-term ALL=(root) NOPASSWD: /usr/bin/su ""' > "$file"
     chmod 0440 "$file"
@@ -2673,6 +2996,7 @@ set_terminal_admin() {
         rm -f "$file"
         fail 'sudo 授权规则检查失败。'
     fi
+    rm -f "$cfg/terminal-root"
     mv -fT "$file" "$sudo_rule"
 }
 
@@ -2778,6 +3102,10 @@ render_units() {
     if [[ -f $lib/terminal.service ]]; then
         install -m 644 "$lib/terminal.service" "$units/debian-chrome-terminal.service"
         install -m 644 "$lib/telegram.service" "$units/debian-chrome-telegram.service"
+        if [[ -f $lib/ssh.socket ]]; then
+            install -m 644 "$lib/ssh.socket" "$units/debian-chrome-ssh.socket"
+            install -m 644 "$lib/ssh@.service" "$units/debian-chrome-ssh@.service"
+        fi
     fi
 }
 DCHROME_SETTINGS_SH
@@ -3591,7 +3919,7 @@ install_manager() {
 
 install_files() {
     install -d -m 755 "$lib" "$lib/web" "$lib/extension"
-    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
@@ -3695,6 +4023,7 @@ main() {
         bash "$lib/warp.sh" stop
     fi
     systemctl reset-failed debian-chrome.service debian-chrome-session.service 2>/dev/null || :
+    migrate_terminal_home
     systemctl enable --now debian-chrome.service
     local scheme=http
     if [[ $tls == yes ]]; then scheme=https; fi

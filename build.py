@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parent
 FILES = (
     "src/session.sh", "src/desktop.py", "src/launcher.py", "src/browser.sh", "src/tint2rc",
     "src/terminal.service", "src/terminal.sh", "src/telegram.service", "src/telegram.sh",
+    "src/ssh.sh", "src/ssh.socket", "src/ssh@.service",
     "src/guard.py", "src/gateway.py", "src/check.py", "src/profiles.py", "src/pinyin.sh",
     "extension/manifest.json", "extension/translate.js",
     "src/update.sh", "src/fetch.py", "src/browsers.sh",
@@ -19,7 +20,7 @@ def build():
     for name in FILES:
         body = (ROOT / name).read_text(encoding="utf-8").rstrip("\n")
         target = name.removeprefix("src/")
-        marker = "DCHROME_" + target.upper().replace(".", "_").replace("/", "_")
+        marker = "DCHROME_" + target.upper().replace(".", "_").replace("/", "_").replace("@", "_AT")
         if marker in body.splitlines():
             raise ValueError(f"Duplicate marker in {name}")
         bundle.append(f"""    cat > "$stage/{target}" <<'{marker}'

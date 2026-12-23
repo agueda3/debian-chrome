@@ -46,6 +46,7 @@ verify() {
     systemctl is-active --quiet debian-chrome
     systemctl is-active --quiet debian-chrome-session
     systemctl is-active --quiet debian-chrome-terminal
+    systemctl is-active --quiet debian-chrome-ssh.socket
     current=$(session_pid)
     [[ $current =~ ^[1-9][0-9]*$ ]]
     if [[ $1 == rebuilt ]]; then
@@ -174,12 +175,22 @@ verify same
 step='Linux UA'
 switch_ua linux 3
 
-step='native browser UA'
-switch_ua native 4
+step='native browser UA via the independent desktop SSH worker'
+DEBIAN_CHROME_SSH=1 switch_ua native 4
 step='desktop input method'
 nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
     --setuid="$(id -u dchrome)" -- fcitx5-remote --check >/dev/null
 pgrep -xu dchrome fcitx5 >/dev/null
+echo "PASS  $step"
+step='desktop SSH uses the selected account, a PTY and the private socket'
+ssh_dir=/run/debian-chrome-ssh
+[[ -S $ssh_dir/console.sock && $(stat -c %U:%a "$ssh_dir/console.sock") == dchrome-term:600 ]]
+[[ $(stat -c %U:%a "$ssh_dir/host") == root:600 && $(stat -c %U:%a "$ssh_dir/client") == dchrome-term:600 ]]
+account=dchrome-term
+if [[ -f terminal-root ]]; then account=root; fi
+runuser -u dchrome-term -- ssh -F "$ssh_dir/ssh_config" -tt desktop-local \
+    "test -t 0 && test \"\$(id -un)\" = $account && test \"\$PWD\" = \"\$HOME\" &&
+     test \"\$DEBIAN_CHROME_SSH\" = 1 && [[ \$SSH_CONNECTION == *'$ssh_dir/console.sock'* ]]" </dev/null
 echo "PASS  $step"
 step='single click selects the first browser without opening it'
 # Chrome is the first icon when both are enabled.

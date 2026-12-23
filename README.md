@@ -2,11 +2,11 @@
 
 在 Debian 13 VPS 上一键部署轻量云桌面。新装默认使用 **Google Chrome 官方稳定版**，也可选择 Chromium 或同时使用两款浏览器。电脑或手机登录后，还能使用本机终端、Mousepad 文本编辑器和选装的 Telegram Desktop。浏览器默认通过 VPS 直连，可选 Cloudflare WARP。
 
-**仅供个人使用。** 所有登录设备共享同一个桌面和已登录的应用。终端直接操作这台 VPS。免密 `sudo su` 默认关闭，**一旦开启，任何能登录桌面的人都能取得 VPS 的 root 权限**。请使用独立强密码、HTTPS 和 IP 白名单。
+**仅供个人使用。** 所有登录设备共享同一个桌面和已登录的应用。SSH 终端默认使用普通账号。**直登 root 或免密 `sudo su` 都会让任何能登录桌面的人取得整台 VPS 的 root 权限。** 请使用独立强密码、HTTPS 和 IP 白名单。
 
 ## 一键安装
 
-需要以 systemd 启动、支持非特权用户命名空间和 nftables 的 Debian 13 VPS。建议使用独立的 KVM 虚拟机，至少 2 GiB 内存、3 GiB 可用磁盘，另为应用和个人资料预留空间。无需预装桌面、Docker 或 Nginx。
+需要以 systemd 启动、支持非特权用户命名空间和 nftables 的 Debian 13 VPS。请确认已有 Debian 的 `openssh-server` 和 `openssh-client`。建议使用独立的 KVM 虚拟机，至少 2 GiB 内存、3 GiB 可用磁盘，另为应用和个人资料预留空间。无需预装桌面、Docker 或 Nginx。
 
 在 VPS 的 **SSH 终端**以 root 身份执行。命令先下载完整的[安装脚本](install.sh)，下载失败时不会运行。已有安装请看[更新与卸载](#更新与卸载)，直接重装会重设密码。
 
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 | 保留浏览器资料 | Y · 保留 | n · 每次启动使用独立临时资料 |
 | 安装 Telegram Desktop | N · 不安装 | y · 安装并显示桌面图标 |
 | 保留 Telegram 登录 | Y · 保留，仅在选择安装时询问 | n · 使用临时资料 |
-| 终端免密 `sudo su` | N · 关闭 | y · 允许从桌面终端直接取得 root 权限 |
+| SSH 终端登录权限 | 回车 · 普通账号 | `y` 允许免密 `sudo su`，输入 `root` 直接登录 root |
 
 Google Chrome 支持 amd64 和 [arm64](https://blog.google/chromium/bringing-chrome-to-arm64-linux-devices/)。其他架构默认选择 Chromium，指定 Chrome 或两款时会提示改用 `--browser chromium`。安装器通过 HTTPS 从 [Google 官方软件源](https://www.google.com/linuxrepositories/) 下载 Chrome，核对公钥指纹、软件源签名和安装包的 SHA-256。后续 APT 软件源由 Google 的安装包维护。Chromium 来自 Debian 软件源。
 
@@ -101,11 +101,23 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 
 以上操作保留已保存的桌面文档、访问目录、密码、证书和应用设置，不会重启 VPS，也不会删除手动保存到项目资料目录以外的文件、系统日志或云端资料。请先备份重要文件。
 
-### 终端和 root 权限
+### 本机 SSH 终端和 root 权限
 
-桌面上的 xterm 以普通账号 `dchrome-term` 运行，输入的命令在 VPS 本机执行。安装时单独询问免密授权，之后可在菜单 **12** 开关。开启后在终端执行 `sudo su` 即可获得 root 权限。关闭授权会重启终端服务并结束当前终端会话。
+双击「SSH 终端」即可通过 OpenSSH 免密登录这台 VPS，使用所选账号的交互式登录 Shell、家目录和配置。管理员可运行 `debian-chrome admin`，或选菜单 **12**，选择账号并输入 `y` 确认。切换后已有桌面终端会关闭，双击图标即可重新登录。
 
-**请通过独立的 SSH 连接维护系统、更新程序或修改权限。** 浏览器、终端和 Telegram 共享同一 [X11 显示](https://manpages.debian.org/trixie/xserver-common/Xserver.1.en.html)。同一桌面程序可以影响其他窗口的输入和操作。开启免密授权意味着也要信任桌面上运行的程序。终端命令历史、sudo 记录、root 历史和系统审计日志由系统及 Shell 配置管理。
+| 选项 | 登录方式 |
+| --- | --- |
+| 1 | 普通账号 `dchrome-term`，不授予 sudo。家目录为 `/var/lib/debian-chrome-terminal`，会保留文件、Shell 配置和历史 |
+| 2 | 同一普通账号，允许执行 `sudo su` 取得 root 权限 |
+| 3 | 直接登录 VPS 的 root，使用 root 自己的家目录和登录环境 |
+
+旧用户保留原权限，更新不会自动切到 root。旧版终端的临时家目录 `/run/debian-chrome-terminal` 会随服务停止而清空，**第一次更新请先备份该目录中的个人文件，用独立 SSH 连接执行更新**。新版侧栏的资料清理不删除终端家目录。
+
+连接使用 [systemd 的本地 Unix 套接字代理](https://manpages.debian.org/trixie/systemd/systemd-ssh-proxy.1.en.html) 和独立的 `sshd` 配置。密钥仅供这个本机入口使用，服务重启时重新生成。不新增 TCP 监听，不修改原有的 SSH 端口、`sshd_config` 或 `authorized_keys`。本机入口有独立的登录授权，不提供 SSH 转发，仍受系统 PAM 账号规则约束。
+
+在桌面 SSH 中运行 `debian-chrome` 时，需要重启桌面的设置变更、版本更新和卸载会交给独立的 systemd 服务执行。窗口断开后，已提交的操作会继续。重新连接后可在菜单中核对设置。其他普通命令仍可能在会话结束时中断。修改入口目录、端口或密码前请保留独立 SSH 连接，以便重新获取登录信息。
+
+浏览器、终端和 Telegram 共享同一 [X11 显示](https://manpages.debian.org/trixie/xserver-common/Xserver.1.en.html)。同一桌面程序可以影响其他窗口的输入和操作。授予 root 权限意味着也要信任桌面上运行的程序。SSH 登录记录、Shell 历史和审计日志由系统及 Shell 配置管理。
 
 ### 复制粘贴
 
@@ -137,7 +149,7 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 | 7 / 8 / 9 | 查看状态、启停、重启 | 停止或重启会结束当前桌面会话 |
 | 10 | 一键更新 | 保留原配置、密码、证书和持久资料。没有变化时不重启 |
 | 11 | 一键卸载 | 输入 `uninstall` 确认永久删除，直接回车取消 |
-| 12 | 开关终端免密 `sudo su` | 默认关闭。开启后所有登录者都能获得 root 权限 |
+| 12 | SSH 终端登录权限 | 1 普通账号，2 免密 `sudo su`，3 直登 root |
 | 13 | 管理 Telegram Desktop | 关闭、启用并保留登录、启用临时模式 |
 | 14 | 管理浏览器资料 | 两款浏览器共用。1 保留，2 临时，3 临时无痕 |
 | 15 | 修改访问目录 | 输入自定义名称或回车随机生成。原入口失效，终端显示新地址 |
@@ -160,7 +172,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 
 - 更新会补齐缺少的依赖，保留 `/etc/debian-chrome/` 中的配置、密码、证书和密钥，以及应用的持久资料。程序有变化时重启正在运行的服务，已停止的服务保持停止。下载失败或没有变化时不会打断会话。
 - 替换或启动检查失败时，更新器会尝试恢复旧程序，但无法恢复已结束的会话。需要暂缓重启时，可把 `--update` 换成 `--update-menu`，仅刷新菜单及相关脚本，稍后再选 **10** 完成升级。
-- **卸载会永久删除桌面文档和持久资料，请先备份。** 选 **11** 或运行 `debian-chrome uninstall`，输入 `uninstall` 确认。卸载会移除桌面文档、两款浏览器及 Telegram 的资料目录、专用账号、免密授权、服务、网络规则、程序、配置、密码和证书。通过 APT 安装的软件包会保留。
+- **卸载会永久删除桌面文档和持久资料，请先备份。** 选 **11** 或运行 `debian-chrome uninstall`，输入 `uninstall` 确认。卸载会移除普通终端账号的家目录、桌面文档、两款浏览器及 Telegram 的资料目录、专用账号、免密授权、服务、网络规则、程序、配置、密码和证书。root 家目录和通过 APT 安装的软件包会保留。
 
 ### 常用命令
 

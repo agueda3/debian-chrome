@@ -89,6 +89,7 @@ terminal_ready() {
     local i
     for ((i=0; i<80; i++)); do
         if [[ -p /run/debian-chrome-terminal/open && -S /run/debian-chrome/clear.sock &&
+              ( ! -f $lib/ssh.socket || -S /run/debian-chrome-ssh/console.sock ) &&
               -S /run/debian-chrome-telegram/clear.sock ]] &&
             systemctl is-active -q debian-chrome-terminal; then
             if [[ ${telegram:-no} != yes || -p /run/debian-chrome-telegram/open ]]; then return 0; fi
@@ -99,15 +100,28 @@ terminal_ready() {
     return 1
 }
 
+terminal_mode() {
+    if [[ -f $cfg/terminal-root ]]; then echo root
+    elif [[ -f $sudo_rule ]]; then echo yes
+    else echo no; fi
+}
+
 set_terminal_admin() {
     local file
     if [[ $1 == no ]]; then
-        rm -f "$sudo_rule"
+        rm -f "$sudo_rule" "$cfg/terminal-root"
         return
     fi
     [[ -f $lib/terminal.service && -f $units/debian-chrome-terminal.service &&
        $(id -gn dchrome-term) == dchrome-term && $(id -u dchrome-term) != 0 ]] ||
         fail '请先完整更新桌面。'
+    if [[ $1 == root ]]; then
+        [[ -f $lib/ssh.socket ]] || fail '请先选择 10 更新 SSH 终端。'
+        rm -f "$sudo_rule"
+        install -m 600 /dev/null "$cfg/terminal-root"
+        return
+    fi
+    [[ $1 == yes ]] || fail '无效的 SSH 账号模式。'
     file=$(mktemp /etc/sudoers.d/.debian-chrome.XXXXXXXX)
     printf '%s\n' 'dchrome-term ALL=(root) NOPASSWD: /usr/bin/su ""' > "$file"
     chmod 0440 "$file"
@@ -115,6 +129,7 @@ set_terminal_admin() {
         rm -f "$file"
         fail 'sudo 授权规则检查失败。'
     fi
+    rm -f "$cfg/terminal-root"
     mv -fT "$file" "$sudo_rule"
 }
 
@@ -220,5 +235,9 @@ render_units() {
     if [[ -f $lib/terminal.service ]]; then
         install -m 644 "$lib/terminal.service" "$units/debian-chrome-terminal.service"
         install -m 644 "$lib/telegram.service" "$units/debian-chrome-telegram.service"
+        if [[ -f $lib/ssh.socket ]]; then
+            install -m 644 "$lib/ssh.socket" "$units/debian-chrome-ssh.socket"
+            install -m 644 "$lib/ssh@.service" "$units/debian-chrome-ssh@.service"
+        fi
     fi
 }

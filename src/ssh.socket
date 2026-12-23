@@ -1,0 +1,14 @@
+[Unit]
+Description=Local SSH socket for the Debian Chrome terminal
+PartOf=debian-chrome-terminal.service
+StopWhenUnneeded=yes
+
+[Socket]
+ExecStartPre=/bin/bash /usr/local/lib/debian-chrome/ssh.sh prepare
+ListenStream=/run/debian-chrome-ssh/console.sock
+SocketUser=dchrome-term
+SocketMode=0600
+Accept=yes
+MaxConnections=12
+RemoveOnStop=yes
+ExecStopPost=/bin/bash /usr/local/lib/debian-chrome/ssh.sh clean

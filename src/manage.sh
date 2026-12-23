@@ -53,8 +53,11 @@ show_info() {
     show_endpoint
     printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
     printf '浏览器  %s\n' "$(browser_label "$browser")"
-    if [[ -e $sudo_rule ]]; then echo '终端免密 sudo su 已开启，登录桌面即可获得 root 权限。'
-    else echo '终端免密 sudo su 已关闭。'; fi
+    case $(terminal_mode) in
+        root) echo '警告！SSH 终端直接登录本机 root。' ;;
+        yes) echo 'SSH 终端登录普通账号，可免密执行 sudo su 取得 root 权限。' ;;
+        no) echo 'SSH 终端登录普通账号 dchrome-term。' ;;
+    esac
 }
 
 confirm() {
@@ -94,8 +97,11 @@ menu() {
         ssl_label=关闭 warp_label=关闭
         if [[ $tls == yes ]]; then ssl_label=开启; fi
         if [[ $warp == yes ]]; then warp_label=开启; fi
-        admin_label=关闭
-        if [[ -e $sudo_rule ]]; then admin_label=开启; fi
+        case $(terminal_mode) in
+            root) admin_label='直登 root' ;;
+            yes) admin_label='免密 sudo su' ;;
+            no) admin_label='普通账号' ;;
+        esac
         printf '网页入口 %s    桌面 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
         printf '  1  修改浏览器 UA    [%s]\n' "$platform"
         printf '  2  修改访问端口     [%s]\n' "$port"
@@ -116,7 +122,7 @@ menu() {
             telegram_label=临时
             if [[ $telegram_persist == yes ]]; then telegram_label=保留登录; fi
         fi
-        printf ' 12  终端免密 sudo su [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
+        printf ' 12  SSH 终端登录权限 [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
         printf ' 14  浏览器资料       [%s]\n 15  修改访问目录\n' "$storage"
         printf ' 16  安装或切换浏览器 [%s]\n  0  退出\n\n' "$(browser_label "$browser")"
         read -rp '请选择 [0-16]：' choice || return 0
@@ -158,8 +164,6 @@ select_change() {
     case "$1" in
         browser)
             [[ -f $lib/browsers.sh ]] || fail '请先在菜单选择 10 完成桌面升级。'
-            # shellcheck source=src/browsers.sh
-            source "$lib/browsers.sh"
             printf '当前显示  %s\n' "$(browser_label "$browser")"
             echo '  1  Google Chrome 官方稳定版'
             echo '  2  Chromium'
@@ -168,13 +172,9 @@ select_change() {
             read -rp '请选择 [0 返回]：' reply || exit 0
             case $reply in ''|0) exit 0 ;; esac
             browser_choice "$reply" || fail '无效的浏览器选项。'
-            if [[ $browser == "$DESKTOP_BROWSER" ]]; then
-                ensure_browsers "$browser"
-                echo '浏览器选择未改变。'
-                exit 0
-            fi
-            confirm "切换到 $(browser_label "$browser") 会重启桌面并清空临时会话。请先保存工作，继续吗？"
-            ensure_browsers "$browser" ;;
+            if [[ $browser != "$DESKTOP_BROWSER" ]]; then
+                confirm "切换到 $(browser_label "$browser") 会重启桌面并清空临时会话。请先保存工作，继续吗？"
+            fi ;;
         path)
             [[ -f access-path ]] || fail '请先在菜单选择 10 完成升级。'
             read -rp '输入新访问目录 [回车随机]：' reply || exit 0
@@ -203,8 +203,7 @@ select_change() {
             fi
             if [[ $chrome_persist == "$CHROME_PERSIST" && $telegram == "$TELEGRAM" &&
                   $telegram_persist == "$TELEGRAM_PERSIST" ]]; then echo '设置未改变。'; exit 0; fi
-            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？'
-            if [[ $1 == telegram && $telegram == yes ]]; then install_telegram; fi ;;
+            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？' ;;
         ua)
             read -rp '1 Windows  2 macOS  3 Linux  4 原生（跟随浏览器）  0 返回：' reply || exit 0
             case ${reply,,} in
@@ -294,6 +293,17 @@ restore_on_exit() {
 
 apply_change() {
     local action=$1
+    if [[ $action == browser ]]; then
+        # shellcheck source=src/browsers.sh
+        source "$lib/browsers.sh"
+        ensure_browsers "$browser"
+        if [[ $browser == "$DESKTOP_BROWSER" ]]; then
+            echo '浏览器选择未改变。'
+            return
+        fi
+    elif [[ $action == telegram && $telegram == yes ]]; then
+        install_telegram
+    fi
     target=$service
     case $action in ua|warp|telegram|storage|browser) target=$session ;; esac
     running=no
@@ -355,21 +365,68 @@ apply_change() {
 }
 
 toggle_admin() {
-    [[ -f $lib/terminal.service ]] || fail '请先在菜单选择 10 完成桌面升级。'
-    if [[ -e $sudo_rule ]]; then
-        confirm '关闭免密 sudo su 并结束当前终端会话吗？'
-        set_terminal_admin no
-        systemctl try-restart debian-chrome-terminal.service
-        echo '已关闭终端免密 sudo su。'
-    else
+    local reply mode
+    [[ -f $lib/ssh.socket ]] || fail '请先在菜单选择 10 完成桌面升级。'
+    echo '双击 SSH 终端即可免密登录本机，不改变对外的 SSH 登录设置。'
+    echo '  1  普通账号 dchrome-term'
+    echo '  2  普通账号，可免密执行 sudo su'
+    echo '  3  直接登录 root'
+    read -rp '选择账号模式 [0 返回]：' reply || exit 0
+    case $reply in
+        1) mode=no ;;
+        2) mode=yes ;;
+        3) mode=root ;;
+        ''|0) exit 0 ;;
+        *) fail '无效的账号模式。' ;;
+    esac
+    [[ $mode != "$(terminal_mode)" ]] || { echo '账号模式未改变。'; return; }
+    if [[ $mode != no ]]; then
         echo '警告！能访问桌面的人都能取得这台 VPS 的完整 root 权限。'
         echo '请使用独立强密码、HTTPS，并在防火墙中仅放行自己的 IP。'
         if [[ $tls == no ]]; then echo '危险！当前使用 HTTP，密码及终端内容将以明文传输。'; fi
-        confirm '确定允许桌面终端免密执行 sudo su 吗？'
-        set_terminal_admin yes
-        echo '已开启。在桌面的终端中执行 sudo su 即可。'
     fi
+    confirm '确认切换权限并关闭当前桌面 SSH 会话吗？'
+    set_terminal_admin "$mode"
+    # The caller may itself be connected through this socket.
+    systemctl --no-block try-restart debian-chrome-terminal.service
+    echo '权限已保存。请重新双击 SSH 终端登录。'
 }
+
+desktop_ssh() {
+    [[ $desktop_worker == no ]] || return 1
+    if [[ ${DEBIAN_CHROME_SSH:-} == 1 ||
+          ${SSH_CONNECTION:-} == *' /run/debian-chrome-ssh/console.sock '* ]]; then
+        return 0
+    fi
+    # sudo can remove the SSH variables. PAM moves even the sshd-session
+    # parent to a login scope, but systemd still knows its per-connection PID.
+    local pid=$$ parent servers
+    servers=$(systemctl show --value -p MainPID 'debian-chrome-ssh@*.service' 2>/dev/null) || return 1
+    [[ -n $servers ]] || return 1
+    while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
+        if grep -Fxq "$pid" <<< "$servers"; then return 0; fi
+        parent=$(awk '$1 == "PPid:" {print $2; exit}' "/proc/$pid/status" 2>/dev/null) || break
+        [[ $parent != "$pid" ]] || break
+        pid=$parent
+    done
+    return 1
+}
+
+desktop_job() (
+    local output rc=0
+    echo '正在由独立服务执行。桌面断开后操作会继续，请稍后重新连接。'
+    # --pipe passes the original file descriptors. Keep the flock open across
+    # the handoff, and never tie worker output to a dying SSH terminal or journal.
+    if [[ $1 == update ]]; then exec 9<>/dev/null; fi
+    output=$(mktemp /run/debian-chrome-result.XXXXXXXX)
+    exec 7<"$output"
+    exec 8>"$output"
+    rm -f -- "$output"
+    systemd-run --quiet --collect --wait --pipe --service-type=exec --expand-environment=no \
+        "$bin" --desktop-job "$@" <&9 >&8 2>&1 || rc=$?
+    cat <&7
+    return "$rc"
+)
 
 update() {
     echo '正在检查 GitHub 上 agueda3/debian-chrome 的 main 分支…'
@@ -383,10 +440,14 @@ update() {
 }
 
 uninstall() {
-    local directory remove_state=()
+    local directory remove_state=() terminal_home=/var/lib/debian-chrome-terminal
     if [[ ${1:-} != --yes ]]; then
-        read -rp '将永久删除桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
+        read -rp '将永久删除终端家目录、桌面文本文档、浏览器和 Telegram 资料、配置、密码及证书。请先备份，输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
+    fi
+    if desktop_ssh; then
+        desktop_job uninstall
+        return
     fi
     for directory in /var/lib/debian-chrome-{documents,google}; do
         if [[ -f $cfg/managed && -f $lib/session.service && ( -e $directory || -L $directory ) ]] &&
@@ -398,13 +459,30 @@ uninstall() {
             remove_state+=("$directory")
         fi
     done
+    if [[ -e $terminal_home || -L $terminal_home ]]; then
+        if [[ ! -f $cfg/managed || ! -f $lib/terminal.service || -L $lib/terminal.service ||
+              ! -d $terminal_home || -L $terminal_home ||
+              $(getent passwd dchrome-term | cut -d: -f6) != "$terminal_home" ||
+              $(stat -c '%U:%G' -- "$terminal_home") != dchrome-term:dchrome ]] ||
+            ! grep -Fxq 'StateDirectory=debian-chrome-terminal' "$lib/terminal.service" ||
+            mountpoint -q -- "$terminal_home"; then
+            fail "无法确认终端家目录归属，请先检查 $terminal_home。"
+        fi
+    else
+        terminal_home=''
+    fi
     systemctl disable --now "$service"
     systemctl stop "$session"
     for directory in "${remove_state[@]}"; do rm -rf --one-file-system -- "$directory"; done
     if [[ -f $lib/terminal.service ]]; then
         set_terminal_admin no
         systemctl stop debian-chrome-terminal.service
+        if [[ -f $lib/ssh.socket ]]; then
+            systemctl stop debian-chrome-ssh.socket
+            rm -f "$units"/debian-chrome-ssh{.socket,@.service}
+        fi
         rm -f /etc/systemd/system/debian-chrome-terminal.service
+        if [[ -n $terminal_home ]]; then rm -rf --one-file-system -- "$terminal_home"; fi
         userdel dchrome-term
         rm -rf /var/lib/debian-chrome-browser
     fi
@@ -426,12 +504,36 @@ uninstall() {
     echo '已卸载。通过 APT 安装的软件包保留，避免影响其他服务。'
 }
 
+desktop_worker=no
 case ${1:-menu} in
     menu) menu; exit 0 ;;
-    update) update; exit 0 ;;
+    update)
+        if desktop_ssh; then desktop_job update; else update; fi
+        exit 0 ;;
+    --desktop-job)
+        desktop_worker=yes
+        # Updates take the lock inside the downloaded installer, as usual.
+        if [[ ${2:-} == update ]]; then update; exit 0; fi
+        exec 9<&0 </dev/null
+        [[ /proc/self/fd/9 -ef /run/debian-chrome-install.lock ]] || fail '缺少管理锁。'
+        flock -n 9 || fail '已有安装或设置操作正在进行。'
+        load_config
+        case ${2:-}:${3:-} in
+            uninstall:) uninstall --yes; exit 0 ;;
+            ua:windows|ua:macos|ua:linux|ua:native) ua=$3 ;;
+            browser:chrome|browser:chromium|browser:both) browser=$3 ;;
+            storage:yes|storage:no|storage:private) chrome_persist=$3 ;;
+            telegram:yes|telegram:no)
+                [[ ${4:-} =~ ^(yes|no)$ ]] || fail 'Telegram 选项无效。'
+                telegram=$3 telegram_persist=$4 ;;
+            warp:yes|warp:no) warp=$3 ;;
+            *) fail '后台操作无效。' ;;
+        esac
+        apply_change "$2"
+        exit 0 ;;
     info|logs|status|warp-status) ;;
     ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path|browser)
-        exec 9>/run/debian-chrome-install.lock
+        exec 9<>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
     *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path|browser]'; exit 0 ;;
 esac
@@ -450,7 +552,22 @@ case "$1" in
     warp-status) warp_status ;;
     status) systemctl --no-pager --full status "$service" "$session" debian-chrome-terminal ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
-    logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    ua|port|ssl|password|reset-password|warp|telegram|storage|path|browser) select_change "$1"; apply_change "$1" ;;
+    logs) journalctl -u "$service" -u "$session" -u debian-chrome-terminal -u debian-chrome-ssh.socket \
+            -u 'debian-chrome-ssh@*.service' -n 80 --no-pager ;;
+    ua|warp|telegram|storage|browser)
+        select_change "$1"
+        if desktop_ssh; then
+            # Pass only confirmed choices. Credentials and the access URL stay local.
+            case "$1" in
+                ua) desktop_job ua "$ua" ;;
+                warp) desktop_job warp "$warp" ;;
+                telegram) desktop_job telegram "$telegram" "$telegram_persist" ;;
+                storage) desktop_job storage "$chrome_persist" ;;
+                browser) desktop_job browser "$browser" ;;
+            esac
+        else
+            apply_change "$1"
+        fi ;;
+    port|ssl|password|reset-password|path) select_change "$1"; apply_change "$1" ;;
     uninstall) uninstall "${2:-}" ;;
 esac

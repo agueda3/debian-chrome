@@ -57,11 +57,11 @@ defaults=no ua=''
 choose_settings
 [[ $ua == native ]]
 defaults=yes
-for answer in '' n yes; do
+for answer in '' n yes root; do
     defaults=no
     prompt() { reply=$answer; }
     choose_terminal_admin
-    if [[ $answer == yes ]]; then [[ $terminal_admin == yes ]]
+    if [[ $answer == yes || $answer == root ]]; then [[ $terminal_admin == "$answer" ]]
     else [[ $terminal_admin == no ]]; fi
 done
 defaults=yes

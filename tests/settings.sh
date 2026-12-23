@@ -44,6 +44,18 @@ grep -Fxq 'StateDirectory=debian-chrome-browser' "$session"
 grep -Fxq 'StateDirectory=debian-chrome-google' "$session"
 grep -q 'warp.sh verify' "$lib/browser.sh"
 grep -q '^User=dchrome-term' "$units/debian-chrome-terminal.service"
+grep -Fxq 'StateDirectory=debian-chrome-terminal' "$units/debian-chrome-terminal.service"
+grep -Fxq 'SocketMode=0600' "$units/debian-chrome-ssh.socket"
+grep -Fxq 'ListenStream=/run/debian-chrome-ssh/console.sock' "$units/debian-chrome-ssh.socket"
+grep -Fxq 'StopPropagatedFrom=debian-chrome-ssh.socket' "$units/debian-chrome-ssh@.service"
+sudo_rule=$cfg/test-sudo
+[[ $(terminal_mode) == no ]]
+touch "$sudo_rule"
+[[ $(terminal_mode) == yes ]]
+touch "$cfg/terminal-root"
+[[ $(terminal_mode) == root ]]
+set_terminal_admin no
+[[ $(terminal_mode) == no && ! -e $sudo_rule && ! -e $cfg/terminal-root ]]
 grep -q '^WARP=yes$' "$cfg/config"
 
 ua=macos port=12345 tls=no warp=no

@@ -1,0 +1,15 @@
+[Unit]
+Description=Local Debian Chrome SSH session
+CollectMode=inactive-or-failed
+StopPropagatedFrom=debian-chrome-ssh.socket
+After=debian-chrome-ssh.socket
+
+[Service]
+# Debian's inetd-style sshd can return 255 even after a completed PTY session.
+SuccessExitStatus=255
+ExecStart=/usr/sbin/sshd -i -e -f /run/debian-chrome-ssh/sshd_config
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=control-group
+TimeoutStopSec=5

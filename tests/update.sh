@@ -32,7 +32,13 @@ systemctl() {
             else echo inactive; fi ;;
         is-active) [[ -f $root/running ]] ;;
         stop) rm -f "$root/running" ;;
-        start) touch "$root/running" ;;
+        start)
+            if [[ -f $lib/terminal.service ]] &&
+                grep -Fxq 'StateDirectory=debian-chrome-terminal' "$lib/terminal.service"; then
+                [[ $(<"$root/new-account") == "$root/terminal" ]] || exit 2
+                mkdir -p "$root/terminal"
+            fi
+            touch "$root/running" ;;
         daemon-reload|reset-failed) ;;
         *) exit 2 ;;
     esac
@@ -52,16 +58,31 @@ main_update() {
     # shellcheck source=src/settings.sh
     source "$stage/settings.sh"
     terminal_ready() { :; }
-    check_terminal_account() { :; }
+    check_terminal_account() {
+        if [[ -f $root/new-account ]]; then check_terminal_home; fi
+    }
+    getent() {
+        [[ $* == 'passwd dchrome-term' ]] || return 1
+        printf 'dchrome-term:x:123:123::%s:/bin/bash\n' "$(<"$root/new-account")"
+    }
+    usermod() {
+        [[ $# == 3 && $1 == -d && $3 == dchrome-term && ! -e $root/running ]] || exit 2
+        [[ $2 == "$root/terminal" || $2 == /run/debian-chrome-terminal ]] || exit 2
+        printf '%s\n' "$2" > "$root/new-account"
+    }
     install_desktop_dependencies() { :; }
     ensure_browsers() { [[ $1 == chromium ]]; }
     install_editor_locale() { mkdir -p "$lib/locale"; }
     # No real system account is needed to check the directory's owner.
     stat() {
+        if [[ $* == "-c %U:%G -- $root/terminal" ]]; then
+            if [[ -e $root/foreign-terminal ]]; then echo root:root; else echo dchrome-term:dchrome; fi
+            return
+        fi
         [[ $* == "-c %U:%G -- $root/documents" || $* == "-c %U:%G -- $root/google" ]] || exit 2
         if [[ -e $root/foreign ]]; then echo root:root; else echo dchrome:dchrome; fi
     }
-    create_terminal_account() { touch "$root/new-account"; }
+    create_terminal_account() { printf '%s\n' "$terminal_home" > "$root/new-account"; }
     create_telegram_account() { touch "$root/tg-account"; }
     # Called from the installer's EXIT handler after a simulated failure.
     # shellcheck disable=SC2329,SC2317
@@ -72,7 +93,9 @@ main_update() {
     source "$stage/update.sh"
     # Called by the bundled rollback handler on EXIT.
     # shellcheck disable=SC2329,SC2317
-    remove_empty_state() { :; }
+    remove_empty_state() {
+        if [[ $1 == "$root/terminal" && -d $1 ]]; then rmdir "$1"; fi
+    }
     update_installation
 }
 run_update() {
@@ -82,7 +105,7 @@ run_update() {
     bash -euo pipefail -c '
         source install.sh
         root=$1 cfg=$1/config lib=$1/lib bin=$1/debian-chrome units=$1/units documents=$1/documents
-        google_state=$1/google
+        google_state=$1/google terminal_home=$1/terminal
         main_update
     ' _ "$root"
 }
@@ -106,6 +129,12 @@ rmdir "$root/google"
 ln -s "$root/missing" "$root/google"
 if run_update; then exit 1; fi
 rm "$root/google"
+mkdir "$root/terminal"
+if run_update; then exit 1; fi
+rmdir "$root/terminal"
+ln -s "$root/missing" "$root/terminal"
+if run_update; then exit 1; fi
+rm "$root/terminal"
 if grep -q '^stop ' "$root/actions"; then exit 1; fi
 touch "$root/fail"
 status=0
@@ -113,6 +142,8 @@ run_update || status=$?
 [[ $status == 1 && -f $root/running && $(<"$lib/previous") == old && $(<"$bin") == old ]]
 grep -qx old "$units/debian-chrome-session.service"
 [[ ! -e $units/debian-chrome-terminal.service && ! -e $root/new-account ]]
+[[ ! -e $units/debian-chrome-ssh.socket && ! -e $units/debian-chrome-ssh@.service ]]
+[[ ! -e $root/terminal ]]
 [[ ! -e $units/debian-chrome-telegram.service && ! -e $root/tg-account ]]
 diff -r "$root/original" "$cfg"
 
@@ -125,7 +156,10 @@ cmp "$lib/session.sh" src/session.sh
 cmp "$lib/browsers.sh" src/browsers.sh
 cmp "$bin" src/manage.sh
 cmp "$units/debian-chrome-terminal.service" src/terminal.service
-[[ -e $root/new-account ]]
+cmp "$units/debian-chrome-ssh.socket" src/ssh.socket
+cmp "$units/debian-chrome-ssh@.service" src/ssh@.service
+cmp "$lib/ssh.sh" src/ssh.sh
+[[ $(<"$root/new-account") == "$root/terminal" && -d $root/terminal ]]
 grep -q '^IPAddressDeny=any' "$units/debian-chrome-session.service"
 grep -Fxq 'StateDirectory=debian-chrome-documents' "$units/debian-chrome-session.service"
 grep -Fxq 'StateDirectory=debian-chrome-google' "$units/debian-chrome-session.service"
@@ -133,7 +167,22 @@ grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$units/debian-chrome.servic
 grep -q '^LoadCredential=key:' "$units/debian-chrome.service"
 diff -r "$root/original" "$cfg"
 
+# Migrate a release whose terminal used its runtime directory as HOME.
+sed -i '/^StateDirectory=debian-chrome-terminal$/d' "$lib/terminal.service" "$units/debian-chrome-terminal.service"
+rmdir "$root/terminal"
+echo /run/debian-chrome-terminal > "$root/new-account"
+touch "$root/fail"
+if run_update; then exit 1; fi
+[[ $(<"$root/new-account") == /run/debian-chrome-terminal && ! -e $root/terminal && -f $root/running ]]
+rm "$root/fail"
+run_update
+[[ $(<"$root/new-account") == "$root/terminal" && -d $root/terminal ]]
+echo saved > "$root/terminal/keep"
+
 : > "$root/actions"
+touch "$root/foreign-terminal"
+if run_update; then exit 1; fi
+rm "$root/foreign-terminal"
 mkdir "$root/documents"
 echo saved > "$root/documents/note.txt"
 mkdir "$root/google"
@@ -151,6 +200,7 @@ run_update
 [[ ! -f $root/running ]]
 grep -Fxq saved "$root/documents/note.txt"
 grep -Fxq saved "$root/google/old"
+grep -Fxq saved "$root/terminal/keep"
 cmp "$lib/session.sh" src/session.sh
 diff -r "$root/original" "$cfg"
 if compgen -G "$root/lib.update.*" || compgen -G "$root/stage.*"; then exit 1; fi

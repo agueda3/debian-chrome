@@ -13,6 +13,8 @@ bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 documents=/var/lib/debian-chrome-documents
 google_state=/var/lib/debian-chrome-google
+terminal_home=/var/lib/debian-chrome-terminal
+terminal_migration=none
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
 terminal_admin=no
@@ -40,7 +42,7 @@ Debian 13 虚拟桌面
                        [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
                        [--path random|自定义目录]
 未指定的选项将交互询问。--defaults 使用 Google Chrome、原生 UA、随机端口和 HTTPS，关闭 WARP。
-终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
+终端默认免密 SSH 登录本机普通账号。安装时或菜单 12 可选择 sudo su 或直接登录 root。
 新安装默认保留浏览器资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
@@ -218,14 +220,15 @@ choose_terminal_admin() {
     local reply
     terminal_admin=no
     if [[ $defaults == yes ]]; then return; fi
-    echo '终端可以直接操作本机 VPS。授权免密 sudo su 后，所有能访问桌面的人均可取得 root。'
+    echo '双击终端会自动 SSH 登录本机。默认登录普通账号。免密 sudo su 或直登 root 均会让所有桌面使用者获得 VPS 的完整控制权。'
     echo '请只向自己的 IP 开放 HTTPS，并使用独立强密码。'
     while :; do
-        prompt '允许终端免密执行 sudo su？[y/N]：'
+        prompt 'SSH 终端权限 [回车普通账号，y 允许免密 sudo su，输入 root 直登 root]：'
         case ${reply,,} in
             ''|n|no) return ;;
             y|yes) terminal_admin=yes; return ;;
-            *) echo '请输入 y 或 n。' ;;
+            root) terminal_admin=root; return ;;
+            *) echo '请输入 n、y 或 root。' ;;
         esac
     done
 }
@@ -271,12 +274,12 @@ install_editor_locale() {
 }
 
 check_state_directory() {
-    local directory=$1 name=$2
+    local directory=$1 name=$2 template=${3:-session} owner=${4:-dchrome:dchrome}
     # systemd can change ownership recursively when adopting a StateDirectory.
     if [[ ! -e $directory && ! -L $directory ]]; then return; fi
-    if [[ ! -f $cfg/managed || ! -f $lib/session.service || ! -d $directory || -L $directory ||
-          $(stat -c '%U:%G' -- "$directory") != dchrome:dchrome ]] ||
-        ! grep -Fxq "StateDirectory=$name" "$lib/session.service" ||
+    if [[ ! -f $cfg/managed || ! -f $lib/$template.service || -L $lib/$template.service ||
+          ! -d $directory || -L $directory || $(stat -c '%U:%G' -- "$directory") != "$owner" ]] ||
+        ! grep -Fxq "StateDirectory=$name" "$lib/$template.service" ||
         mountpoint -q -- "$directory"; then
         fail "无法确认资料目录归属，请先检查 $directory。"
     fi
@@ -285,9 +288,40 @@ check_state_directory() {
 check_state_directories() {
     check_state_directory "$documents" debian-chrome-documents
     check_state_directory "$google_state" debian-chrome-google
+    check_state_directory "$terminal_home" debian-chrome-terminal terminal dchrome-term:dchrome
+}
+
+check_terminal_home() {
+    case $(getent passwd dchrome-term | cut -d: -f6) in
+        "$terminal_home") terminal_migration=none ;;
+        /run/debian-chrome-terminal) terminal_migration=pending ;;
+        *) fail '终端家目录不匹配，请检查 dchrome-term。' ;;
+    esac
+}
+
+migrate_terminal_home() {
+    if [[ $terminal_migration == pending ]]; then
+        # The old runtime directory contains transient files, including a FIFO.
+        usermod -d "$terminal_home" dchrome-term
+        terminal_migration=migrated
+    fi
 }
 
 check_terminal_account() {
+    local file
+    [[ -x /usr/sbin/sshd && -x /usr/bin/ssh && -x /usr/bin/ssh-keygen &&
+       -x /usr/lib/systemd/systemd-ssh-proxy ]] ||
+        fail '本机 SSH 终端需要 Debian 的 openssh-server、openssh-client 和 systemd。请先确认这些组件可用。'
+    for file in ssh.socket ssh@.service; do
+        if [[ -L $units/debian-chrome-$file || ( -e $units/debian-chrome-$file &&
+              ( ! -f $cfg/managed || ! -f $lib/$file ) ) ]]; then
+            fail "发现非本项目的 SSH 单元，请检查 $units/debian-chrome-$file。"
+        fi
+    done
+    if [[ ( -e /run/debian-chrome-ssh || -L /run/debian-chrome-ssh ) &&
+          ( ! -f $cfg/managed || ! -f $lib/ssh.socket ) ]]; then
+        fail '本机 SSH 套接字目录已被占用，请检查 /run/debian-chrome-ssh。'
+    fi
     if [[ -f $units/debian-chrome-telegram.service && -f $lib/telegram.service ]]; then
         [[ $(id -u dchrome-tg) != 0 && $(id -gn dchrome-tg) == dchrome-tg ]] ||
             fail 'Telegram 账号不匹配，请检查 dchrome-tg。'
@@ -296,19 +330,21 @@ check_terminal_account() {
            -e /run/debian-chrome-telegram ]]; then
         fail '发现已有的同名 Telegram 账号、数据或服务，已取消操作。'
     fi
-    if [[ -e $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
-        [[ $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term &&
-           $(getent passwd dchrome-term | cut -d: -f6) == /run/debian-chrome-terminal ]] ||
+    if [[ -f $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
+        [[ -f $cfg/managed && ! -L $units/debian-chrome-terminal.service && ! -L $lib/terminal.service &&
+           $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term ]] ||
             fail '终端专用账号不匹配，请检查 dchrome-term。'
+        check_terminal_home
     elif getent passwd dchrome-term >/dev/null || getent group dchrome-term >/dev/null ||
          [[ -e $sudo_rule || -L $sudo_rule || -e $units/debian-chrome-terminal.service ||
+            -L $units/debian-chrome-terminal.service || -e $terminal_home || -L $terminal_home ||
             -e /run/debian-chrome-terminal || -e /var/lib/debian-chrome-browser ]]; then
         fail '发现已有的同名终端账号、授权或服务，已取消操作。'
     fi
 }
 
 create_terminal_account() {
-    useradd --system --user-group --no-create-home --home-dir /run/debian-chrome-terminal \
+    useradd --system --user-group --no-create-home --home-dir "$terminal_home" \
         --shell /bin/bash dchrome-term
 }
 
@@ -357,7 +393,7 @@ install_manager() {
 
 install_files() {
     install -d -m 755 "$lib" "$lib/web" "$lib/extension"
-    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
@@ -461,6 +497,7 @@ main() {
         bash "$lib/warp.sh" stop
     fi
     systemctl reset-failed debian-chrome.service debian-chrome-session.service 2>/dev/null || :
+    migrate_terminal_home
     systemctl enable --now debian-chrome.service
     local scheme=http
     if [[ $tls == yes ]]; then scheme=https; fi
