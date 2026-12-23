@@ -189,9 +189,12 @@ Chromium 保留沙箱。专用 nftables 表 `inet debian_chrome` 限制浏览器
 
 ### Cloudflare 真人验证反复出现
 
-1. 如已改写 UA，保存工作后在管理菜单选 **1 → 4 → y**，改用原生 Chromium。参见 [Cloudflare 浏览器兼容性说明](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)。
-2. 在远程 Chromium 打开 [Cloudflare 兼容性检查](https://debug.challenges.cloudflare.com/)。确认浏览器已更新，站点允许 JavaScript 和 Cookie。验证期间保持同一会话和网络出口。
-3. 使用 WARP 时，可选 **5 → 3** 检查出口。只有愿意向网站暴露 VPS 直连 IP 时，才考虑关闭 WARP。若仍反复验证，请记录页面错误码和 Ray ID，联系网站管理员。参阅 [Cloudflare 验证循环排查](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/)。
+根据 [Cloudflare 错误码说明](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/)，`600010` 属于 `600*` 通用验证失败，末尾数字供 Cloudflare 内部使用。这个错误码本身无法确定 IP 被封。「反馈已提交」只表示反馈发送成功。
+
+1. 在云桌面 Chromium 里打开 [Cloudflare 官方检查页](https://debug.challenges.cloudflare.com/)，等待 **Turnstile Status** 的最终结果。四项基础诊断通过时，实际验证仍可能失败。用本机浏览器打开同一检查页对照。
+2. 确认 Chromium 已更新，允许 JavaScript 和 Cookie。如已改写 UA，可保存工作后选 **1 → 4 → y** 恢复原生 Chromium。已使用原生 UA 时无需重复修改。参见 [Cloudflare 浏览器兼容性说明](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)。
+3. 在远程 Chromium 菜单中新建无痕窗口做对照，无需清空资料。若只有普通窗口失败，优先检查扩展和站点数据。使用 WARP 时，可选 **5 → 3** 检查出口。只有愿意向网站暴露 VPS 直连 IP 时，才考虑关闭 WARP。
+4. 如果本机能通过，云桌面的普通和无痕窗口都失败，先用本机完成操作。把出错时间、网站域名、错误码和 Ray ID 提供给该网站客服。请勿公开包含 IP、Session ID、Cookie 或账号信息的完整诊断结果。参阅 [Cloudflare 验证循环排查](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/)。
 
 ## 修改和测试
 
