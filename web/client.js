@@ -12,6 +12,7 @@ const fullscreen = byId('fullscreen');
 const screen = byId('screen');
 const selection = byId('selection');
 const selected = byId('selected');
+const copyLocal = byId('copy-local');
 const clearDialog = byId('clear-dialog');
 const clearCancel = byId('clear-cancel');
 const clearConfirm = byId('clear-confirm');
@@ -22,6 +23,8 @@ url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 let remote;
 let failures = 0;
 let pendingCopy;
+let contextCopyUntil = 0;
+let offerTimer;
 let noticeTimer;
 
 function connect() {
@@ -40,7 +43,11 @@ function connect() {
   session.resizeSession = true;
   session.background = '#10151e';
   session.addEventListener('clipboard', event => {
-    if (session === remote) pendingCopy?.(event.detail.text);
+    if (session !== remote) return;
+    const value = event.detail.text;
+    if (pendingCopy) pendingCopy(value);
+    else if (value && document.hasFocus() && Date.now() < contextCopyUntil) offerCopy(value);
+    else dismissOffer();
   });
   const timeout = setTimeout(() => session.disconnect(), 20000);
   session.addEventListener('connect', () => {
@@ -59,6 +66,7 @@ function connect() {
 
 function disconnected() {
   remote = null;
+  dismissOffer();
   pendingCopy?.(null);
   selection.close();
   editor.close();
@@ -86,7 +94,14 @@ function setMenu(open) {
 }
 
 toggle.onclick = () => setMenu(menu.hidden);
-screen.addEventListener('pointerdown', () => setMenu(false));
+screen.addEventListener('pointerdown', event => {
+  setMenu(false);
+  if (remote && event.isTrusted && event.button === 2) {
+    pendingCopy?.(null);
+    dismissOffer();
+    contextCopyUntil = Date.now() + 15000;
+  }
+}, true);
 tools.addEventListener('keydown', event => {
   if (event.key === 'Escape') setMenu(false);
 });
@@ -111,6 +126,7 @@ function notify(message) {
 
 // Use only the text of a user-initiated paste. Never poll the local clipboard.
 function paste(value) {
+  dismissOffer();
   if (!value) return notify('请粘贴纯文本');
   if (new Blob([value], {endings: 'transparent'}).size > 120 * 1024) {
     return notify('文本过长，请分段粘贴');
@@ -120,11 +136,31 @@ function paste(value) {
   ctrl(Key.XK_v, 'KeyV');
 }
 
-// Ignore unsolicited remote clipboard changes. One user gesture authorizes one reply.
-async function requestCopy() {
+function dismissOffer() {
+  clearTimeout(offerTimer);
+  contextCopyUntil = 0;
+  copyLocal.hidden = true;
+  copyLocal.onclick = null;
+}
+
+// A remote context menu action is invisible to noVNC. Require a local click
+// before writing anything, even if a remote app updates the clipboard.
+function offerCopy(value) {
+  dismissOffer();
+  byId('notice').hidden = true;
+  copyLocal.hidden = false;
+  copyLocal.onclick = () => {
+    remote?.focus();
+    requestCopy(value);
+  };
+  offerTimer = setTimeout(dismissOffer, 10000);
+}
+
+async function requestCopy(offeredText) {
   const session = remote;
+  dismissOffer();
   pendingCopy?.(null);
-  const result = new Promise(resolve => {
+  const result = offeredText ? Promise.resolve(offeredText) : new Promise(resolve => {
     const timeout = setTimeout(() => pendingCopy?.(''), 3500);
     pendingCopy = value => {
       clearTimeout(timeout);
@@ -157,7 +193,10 @@ async function requestCopy() {
   }
 }
 
-window.addEventListener('blur', () => pendingCopy?.(null));
+window.addEventListener('blur', () => {
+  dismissOffer();
+  pendingCopy?.(null);
+});
 screen.addEventListener('keydown', event => {
   if (!remote || !event.isTrusted || event.isComposing) return;
   // noVNC maps Command to Alt. Translate Mac editing shortcuts to Linux Ctrl.
@@ -172,12 +211,17 @@ screen.addEventListener('keydown', event => {
     event.stopPropagation();
     return;
   }
+  if (event.ctrlKey && (key === 'insert' || (event.shiftKey && key === 'c'))) {
+    requestCopy();
+    return; // noVNC forwards the shortcut to the terminal.
+  }
   if (event.shiftKey) return;
   if (key === 'c' || key === 'x') requestCopy();
   if (event.metaKey && ['a', 'c', 'x'].includes(key)) {
     event.stopPropagation();
     event.preventDefault();
-    ctrl(Key['XK_' + key], 'Key' + key.toUpperCase());
+    if (key === 'c') ctrl(Key.XK_Insert, 'Insert');
+    else ctrl(Key['XK_' + key], 'Key' + key.toUpperCase());
   }
 }, true);
 screen.addEventListener('paste', event => {
@@ -188,7 +232,8 @@ screen.addEventListener('paste', event => {
 byId('copy').onclick = () => {
   setMenu(false);
   requestCopy();
-  ctrl(Key.XK_c, 'KeyC');
+  // Works in both graphical apps and terminals without sending SIGINT.
+  ctrl(Key.XK_Insert, 'Insert');
 };
 byId('done').onclick = () => selection.close();
 selection.onclose = () => {
@@ -236,6 +281,7 @@ send.onclick = () => {
 for (const button of menu.querySelectorAll('[data-clear]')) {
   button.onclick = () => {
     setMenu(false);
+    dismissOffer();
     pendingCopy?.(null);
     const scope = button.dataset.clear;
     const restart = scope === 'restart';

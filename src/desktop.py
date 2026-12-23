@@ -185,6 +185,8 @@ def warn(text):
 
 
 def run(launch, ready, telegram=False, browser="chromium"):
+    import downloads
+
     window = Gtk.Window(title="Debian 13")
     window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
     window.set_decorated(False)
@@ -207,6 +209,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
     apps.append(("terminal", "SSH 终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
+    apps.append(("downloads", "下载文件", ICONS / "gnome/48x48/places/folder-download.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))
     theme = Gtk.IconTheme.get_default()
     document_icon = theme.load_icon("text-x-generic", 48, Gtk.IconLookupFlags.FORCE_SIZE)
@@ -233,6 +236,8 @@ def run(launch, ready, telegram=False, browser="chromium"):
         key = model[path][2]
         if key == "new":
             name_dialog(window)
+        elif key == "downloads":
+            downloads.show(window)
         elif key.lower().endswith(".txt"):
             edit_document(DOCUMENTS / key)
         else:
@@ -257,6 +262,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
             item("删除…", lambda: delete_document(window, file))
             menu.append(Gtk.SeparatorMenuItem())
         item("新建文本文档", lambda: name_dialog(window))
+        item("下载文件", lambda: downloads.show(window))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True

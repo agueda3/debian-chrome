@@ -26,11 +26,12 @@ if [[ ! -f $display_file || -L $display_file || ! -f $XAUTHORITY || -L $XAUTHORI
     exit 1
 fi
 export DISPLAY
-export XMODIFIERS=@im=fcitx
+# This account has no access to the desktop user's private D-Bus. Use XIM.
+export XMODIFIERS=@im=fcitx GTK_IM_MODULE=xim
 
 fifo=/run/debian-chrome-terminal/open
 mkfifo -m 0620 "$fifo"
-# Close the FIFO before starting xterm. Only one window accepts input at a time.
+# Close the FIFO before starting VTE. Only one window accepts input at a time.
 while [[ -p $fifo && ! -L $fifo ]]; do
     if ! IFS= read -r -n 5 request < "$fifo" || [[ $request != open ]]; then
         continue
@@ -44,11 +45,5 @@ while [[ -p $fifo && ! -L $fifo ]]; do
         done
         touch "$HOME/.desktop-initialized"
     fi
-    /usr/bin/xterm -class DChromeTerminal -title 'SSH 终端' -u8 -tn xterm-256color \
-        -fa 'DejaVu Sans Mono' -fd 'Noto Sans Mono CJK SC' -fs 12 \
-        -bg '#111827' -fg '#e5e7eb' -cr '#67e8f9' -b 12 -sl 5000 \
-        -xrm '*utf8Title: true' -xrm '*color4: #60a5fa' \
-        -xrm '*inputMethod: fcitx' -xrm '*preeditType: OverTheSpot,Root' \
-        -xrm '*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)\nCtrl Shift <Key>c: copy-selection(CLIPBOARD)' \
-        -e /bin/bash /usr/local/lib/debian-chrome/terminal.sh login || :
+    /usr/bin/python3 -I /usr/local/lib/debian-chrome/terminal.py || :
 done

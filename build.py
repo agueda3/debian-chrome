@@ -5,7 +5,8 @@ import sys
 ROOT = Path(__file__).resolve().parent
 FILES = (
     "src/session.sh", "src/desktop.py", "src/launcher.py", "src/browser.sh", "src/tint2rc",
-    "src/terminal.service", "src/terminal.sh", "src/telegram.service", "src/telegram.sh",
+    "src/downloads.py", "src/terminal.service", "src/terminal.sh", "src/terminal.py",
+    "src/telegram.service", "src/telegram.sh",
     "src/ssh.sh", "src/ssh.socket", "src/ssh@.service",
     "src/guard.py", "src/gateway.py", "src/check.py", "src/profiles.py", "src/pinyin.sh",
     "extension/manifest.json", "extension/translate.js",

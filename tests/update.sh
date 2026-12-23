@@ -153,6 +153,9 @@ grep -Eq '^[a-f0-9]{32}$' "$cfg/access-path"
 cp -p "$cfg/access-path" "$root/original/"
 [[ -f $root/running && -x $bin && ! -f $lib/previous ]]
 cmp "$lib/session.sh" src/session.sh
+cmp "$lib/downloads.py" src/downloads.py
+cmp "$lib/terminal.py" src/terminal.py
+cmp "$lib/terminal.sh" src/terminal.sh
 cmp "$lib/browsers.sh" src/browsers.sh
 cmp "$bin" src/manage.sh
 cmp "$units/debian-chrome-terminal.service" src/terminal.service

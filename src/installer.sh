@@ -22,7 +22,7 @@ browser='' chrome_persist='' telegram='' telegram_persist=''
 access_path=''
 desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
                   fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
-                  tint2 xterm mousepad locales xdotool sudo fonts-dejavu-mono)
+                  tint2 gir1.2-vte-2.91 mousepad locales xdotool sudo fonts-dejavu-mono)
 unset access_password
 access_password=''
 defaults=no
@@ -393,7 +393,8 @@ install_manager() {
 
 install_files() {
     install -d -m 755 "$lib" "$lib/web" "$lib/extension"
-    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,downloads.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc} "$lib/"
+    install -m 644 "$stage"/{terminal.sh,terminal.py,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager

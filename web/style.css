@@ -139,7 +139,7 @@ textarea {
   resize: vertical;
 }
 footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-#notice {
+#notice, #copy-local {
   position: fixed;
   bottom: max(24px, env(safe-area-inset-bottom));
   left: 50%;
@@ -151,5 +151,8 @@ footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   color: var(--accent);
   border: var(--border);
   border-radius: 10px;
-  pointer-events: none;
 }
+#notice { pointer-events: none; }
+#copy-local { color: inherit; box-shadow: 0 3px 12px #0003; }
+#copy-local span { color: var(--accent); font-weight: 600; }
+#copy-local:hover span { text-decoration: underline; }

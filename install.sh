@@ -22,7 +22,7 @@ browser='' chrome_persist='' telegram='' telegram_persist=''
 access_path=''
 desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
                   fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
-                  tint2 xterm mousepad locales xdotool sudo fonts-dejavu-mono)
+                  tint2 gir1.2-vte-2.91 mousepad locales xdotool sudo fonts-dejavu-mono)
 unset access_password
 access_password=''
 defaults=no
@@ -662,6 +662,8 @@ def warn(text):
 
 
 def run(launch, ready, telegram=False, browser="chromium"):
+    import downloads
+
     window = Gtk.Window(title="Debian 13")
     window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
     window.set_decorated(False)
@@ -684,6 +686,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
     apps.append(("terminal", "SSH 终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"))
     if telegram:
         apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
+    apps.append(("downloads", "下载文件", ICONS / "gnome/48x48/places/folder-download.png"))
     apps.append(("new", "新建文本文档", ICONS / "gnome/48x48/actions/document-new.png"))
     theme = Gtk.IconTheme.get_default()
     document_icon = theme.load_icon("text-x-generic", 48, Gtk.IconLookupFlags.FORCE_SIZE)
@@ -710,6 +713,8 @@ def run(launch, ready, telegram=False, browser="chromium"):
         key = model[path][2]
         if key == "new":
             name_dialog(window)
+        elif key == "downloads":
+            downloads.show(window)
         elif key.lower().endswith(".txt"):
             edit_document(DOCUMENTS / key)
         else:
@@ -734,6 +739,7 @@ def run(launch, ready, telegram=False, browser="chromium"):
             item("删除…", lambda: delete_document(window, file))
             menu.append(Gtk.SeparatorMenuItem())
         item("新建文本文档", lambda: name_dialog(window))
+        item("下载文件", lambda: downloads.show(window))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -1032,6 +1038,222 @@ time1_font = Noto Sans CJK SC Bold 10
 clock_font_color = #ecf5ff 100
 clock_padding = 10 0
 DCHROME_TINT2RC
+    cat > "$stage/downloads.py" <<'DCHROME_DOWNLOADS_PY'
+"""Manage downloaded files from the desktop, without opening browser profiles."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import stat
+
+
+HOMES = {
+    Path("/var/lib/debian-chrome-google"): "Google Chrome",
+    Path("/var/lib/debian-chrome-browser"): "Chromium",
+    Path.home() / "temporary-chrome": "Google Chrome（临时）",
+    Path.home() / "temporary-browser": "Chromium（临时）",
+}
+
+
+@dataclass(frozen=True)
+class Download:
+    home: Path
+    folders: tuple
+    name: str
+    parents: tuple
+    revision: tuple
+    size: int
+    modified: int
+
+    @property
+    def location(self):
+        return self.home.joinpath(*self.folders)
+
+
+def _visible(name):
+    return (bool(name) and name.isprintable() and "/" not in name
+            and not name.startswith(".") and name.casefold() != "profile")
+
+
+@contextmanager
+def _directory(home, folders):
+    if home not in HOMES or (folders and folders[0] != "Downloads") or not all(map(_visible, folders)):
+        raise ValueError("无效的下载目录")
+    # Resolve each component separately. O_NOFOLLOW alone only protects the last one.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    parents = []
+    try:
+        for part in home.parts[1:] + folders:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            parents.append((info.st_dev, info.st_ino))
+        yield fd, tuple(parents)
+    finally:
+        os.close(fd)
+
+
+def _file(home, folders, name, parents, info):
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+        revision = info.st_dev, info.st_ino, info.st_ctime_ns
+        return Download(home, folders, name, parents, revision, info.st_size, info.st_mtime_ns)
+
+
+def scan():
+    files = []
+    incomplete = False
+    pending = [(home, ()) for home in HOMES]
+    while pending:
+        home, folders = pending.pop()
+        try:
+            with _directory(home, folders) as (fd, parents), os.scandir(fd) as entries:
+                for entry in entries:
+                    if not _visible(entry.name):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if info.st_dev != parents[-1][0]:
+                        continue
+                    if stat.S_ISDIR(info.st_mode) and (folders or entry.name == "Downloads"):
+                        pending.append((home, folders + (entry.name,)))
+                    elif item := _file(home, folders, entry.name, parents, info):
+                        files.append(item)
+        except FileNotFoundError:
+            # Temporary homes only exist while the corresponding browser runs.
+            continue
+        except OSError:
+            incomplete = True
+    return sorted(files, key=lambda item: item.modified, reverse=True), incomplete
+
+
+def delete(item):
+    if not _visible(item.name):
+        raise ValueError("无效的文件名")
+    with _directory(item.home, item.folders) as (fd, parents):
+        # The selected file or one of its parents may have changed during confirmation.
+        info = os.stat(item.name, dir_fd=fd, follow_symlinks=False)
+        if _file(item.home, item.folders, item.name, parents, info) != item:
+            raise FileNotFoundError("文件已更改")
+        os.unlink(item.name, dir_fd=fd)
+
+
+def show(parent):
+    from gi.repository import Gdk, GLib, Gtk, Pango
+
+    if getattr(parent, "downloads_window", None):
+        window, refresh = parent.downloads_window
+        refresh()
+        window.present()
+        return
+
+    # Transients of the always-below desktop can open behind other applications.
+    window = Gtk.Window(title="下载文件")
+    window.set_position(Gtk.WindowPosition.CENTER)
+    area = window.get_display().get_monitor(0).get_workarea()
+    window.set_default_size(min(820, area.width - 32), min(420, area.height - 72))
+    window.set_icon_name("folder-download")
+    window.set_border_width(12)
+    layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    window.add(layout)
+    model = Gtk.ListStore(str, str, str, str, object, str)
+    view = Gtk.TreeView(model=model, tooltip_column=5)
+    for index, (title, width) in enumerate((("文件名", 205), ("浏览器", 165), ("所在位置", 268), ("大小", 88))):
+        cell = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
+        column = Gtk.TreeViewColumn(title, cell, text=index)
+        column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        column.set_fixed_width(width)
+        column.set_resizable(True)
+        column.set_expand(index in (0, 2))
+        view.append_column(column)
+    scroll = Gtk.ScrolledWindow()
+    scroll.add(view)
+    layout.pack_start(scroll, True, True, 0)
+    bar = Gtk.Box(spacing=8)
+    status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+    reload_button = Gtk.Button(label="刷新")
+    remove = Gtk.Button(label="删除…", sensitive=False)
+    bar.pack_start(status, True, True, 0)
+    bar.add(reload_button)
+    bar.add(remove)
+    layout.add(bar)
+    selection = view.get_selection()
+
+    def refresh(*_):
+        files, incomplete = scan()
+        model.clear()
+        for item in files:
+            tooltip = GLib.markup_escape_text(str(item.location / item.name))
+            model.append((item.name, HOMES[item.home], str(item.location), GLib.format_size(item.size), item, tooltip))
+        message = f"共 {len(files)} 个文件" if files else "暂无下载文件"
+        status.set_text(message + ("。部分目录无法读取，请检查权限后刷新。" if incomplete else ""))
+        status.set_tooltip_text(status.get_text() if incomplete else None)
+
+    def remove_selected(*_):
+        _, row = selection.get_selected()
+        if row is None:
+            return
+        item = model[row][4]
+        dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text=f"永久删除「{item.name}」？")
+        dialog.format_secondary_text(f"{HOMES[item.home]}\n{item.location}\n\n删除后无法恢复。")
+        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+        dialog.add_button("删除", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        confirmed = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if not confirmed:
+            return
+        try:
+            delete(item)
+        except (OSError, ValueError):
+            warning = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.WARNING,
+                                        buttons=Gtk.ButtonsType.CLOSE,
+                                        text="未删除文件。文件可能已更改、移走或没有删除权限。")
+            warning.run()
+            warning.destroy()
+        refresh()
+
+    def context_menu(_, event):
+        if event.button != 3:
+            return False
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        menu = Gtk.Menu()
+        if hit:
+            view.set_cursor(hit[0], None, False)
+            action = Gtk.MenuItem(label="删除…")
+            action.connect("activate", remove_selected)
+            menu.append(action)
+        action = Gtk.MenuItem(label="刷新")
+        action.connect("activate", refresh)
+        menu.append(action)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def key_press(_, event):
+        if event.keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+            remove_selected()
+        elif event.keyval == Gdk.KEY_F5:
+            refresh()
+        else:
+            return False
+        return True
+
+    parent.downloads_window = window, refresh
+    window.connect("destroy", lambda *_: setattr(parent, "downloads_window", None))
+    selection.connect("changed", lambda s: remove.set_sensitive(s.count_selected_rows() > 0))
+    view.connect("button-press-event", context_menu)
+    view.connect("key-press-event", key_press)
+    reload_button.connect("clicked", refresh)
+    remove.connect("clicked", remove_selected)
+    refresh()
+    window.show_all()
+    window.present()
+DCHROME_DOWNLOADS_PY
     cat > "$stage/terminal.service" <<'DCHROME_TERMINAL_SERVICE'
 [Unit]
 Description=Debian Chrome SSH terminal
@@ -1089,11 +1311,12 @@ if [[ ! -f $display_file || -L $display_file || ! -f $XAUTHORITY || -L $XAUTHORI
     exit 1
 fi
 export DISPLAY
-export XMODIFIERS=@im=fcitx
+# This account has no access to the desktop user's private D-Bus. Use XIM.
+export XMODIFIERS=@im=fcitx GTK_IM_MODULE=xim
 
 fifo=/run/debian-chrome-terminal/open
 mkfifo -m 0620 "$fifo"
-# Close the FIFO before starting xterm. Only one window accepts input at a time.
+# Close the FIFO before starting VTE. Only one window accepts input at a time.
 while [[ -p $fifo && ! -L $fifo ]]; do
     if ! IFS= read -r -n 5 request < "$fifo" || [[ $request != open ]]; then
         continue
@@ -1107,15 +1330,124 @@ while [[ -p $fifo && ! -L $fifo ]]; do
         done
         touch "$HOME/.desktop-initialized"
     fi
-    /usr/bin/xterm -class DChromeTerminal -title 'SSH 终端' -u8 -tn xterm-256color \
-        -fa 'DejaVu Sans Mono' -fd 'Noto Sans Mono CJK SC' -fs 12 \
-        -bg '#111827' -fg '#e5e7eb' -cr '#67e8f9' -b 12 -sl 5000 \
-        -xrm '*utf8Title: true' -xrm '*color4: #60a5fa' \
-        -xrm '*inputMethod: fcitx' -xrm '*preeditType: OverTheSpot,Root' \
-        -xrm '*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)\nCtrl Shift <Key>c: copy-selection(CLIPBOARD)' \
-        -e /bin/bash /usr/local/lib/debian-chrome/terminal.sh login || :
+    /usr/bin/python3 -I /usr/local/lib/debian-chrome/terminal.py || :
 done
 DCHROME_TERMINAL_SH
+    cat > "$stage/terminal.py" <<'DCHROME_TERMINAL_PY'
+"""GTK terminal for the dedicated local SSH client."""
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gdk, GLib, Gtk, Pango, Vte
+
+
+def copy_selection(terminal):
+    if terminal.get_has_selection():
+        terminal.copy_clipboard_format(Vte.Format.TEXT)
+
+
+def key_pressed(_window, event, terminal):
+    key = Gdk.keyval_to_lower(event.keyval)
+    modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
+    ctrl = Gdk.ModifierType.CONTROL_MASK
+    ctrl_shift = ctrl | Gdk.ModifierType.SHIFT_MASK
+    if ((modifiers == ctrl_shift and key == Gdk.KEY_c)
+            or (modifiers == ctrl and key in (Gdk.KEY_Insert, Gdk.KEY_KP_Insert))):
+        # Even with no selection, a copy shortcut must not reach the shell.
+        copy_selection(terminal)
+        return True
+    if modifiers in (ctrl, ctrl_shift) and key == Gdk.KEY_v:
+        terminal.paste_clipboard()
+        return True
+    # In particular Ctrl+C is an interrupt, never a clipboard operation.
+    return False
+
+
+def attach_menu(terminal):
+    menu = Gtk.Menu()
+    menu.attach_to_widget(terminal, None)
+    copy = Gtk.MenuItem(label="复制")
+    copy.connect("activate", lambda _: copy_selection(terminal))
+    menu.append(copy)
+    paste = Gtk.MenuItem(label="粘贴")
+    paste.connect("activate", lambda _: terminal.paste_clipboard())
+    menu.append(paste)
+    menu.append(Gtk.SeparatorMenuItem())
+    select_all = Gtk.MenuItem(label="全选")
+    select_all.connect("activate", lambda _: terminal.select_all())
+    menu.append(select_all)
+    menu.show_all()
+
+    def popup(_terminal, event):
+        if event.button != Gdk.BUTTON_SECONDARY:
+            return False
+        # Intercept the press before VTE changes the selection or forwards it.
+        copy.set_sensitive(terminal.get_has_selection())
+        menu.popup_at_pointer(event)
+        return True
+
+    terminal.connect("button-press-event", popup)
+
+
+def started(terminal, _pid, error, *_):
+    if terminal is not None and error is not None:
+        window = terminal.get_toplevel()
+        dialog = Gtk.MessageDialog(transient_for=window, modal=True,
+                                   message_type=Gtk.MessageType.ERROR,
+                                   buttons=Gtk.ButtonsType.CLOSE,
+                                   text="无法启动本机 SSH 客户端。")
+        dialog.run()
+        dialog.destroy()
+        window.destroy()
+
+
+def main():
+    GLib.set_prgname("dchrome-terminal")
+    Gdk.set_program_class("DChromeTerminal")
+    window = Gtk.Window(title="SSH 终端")
+    window.set_icon_name("utilities-terminal")
+    window.set_position(Gtk.WindowPosition.CENTER)
+    area = window.get_display().get_monitor(0).get_workarea()
+    window.set_default_size(min(900, area.width - 24), min(560, area.height - 64))
+    window.connect("destroy", lambda _: Gtk.main_quit())
+
+    terminal = Vte.Terminal()
+    terminal.set_font(Pango.FontDescription.from_string("DejaVu Sans Mono, Noto Sans Mono CJK SC 12"))
+    terminal.set_scrollback_lines(5000)
+    terminal.set_scroll_on_keystroke(True)
+    terminal.set_color_background(Gdk.RGBA(0.067, 0.094, 0.153, 1))
+    terminal.set_color_foreground(Gdk.RGBA(0.898, 0.906, 0.922, 1))
+    terminal.set_color_cursor(Gdk.RGBA(0.404, 0.910, 0.976, 1))
+    css = Gtk.CssProvider()
+    css.load_from_data(b"vte-terminal { padding: 10px 12px; }")
+    terminal.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    attach_menu(terminal)
+    layout = Gtk.Box()
+    layout.pack_start(terminal, True, True, 0)
+    layout.pack_end(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
+                                  adjustment=terminal.get_vadjustment()), False, False, 0)
+    window.add(layout)
+    window.connect("key-press-event", key_pressed, terminal)
+    terminal.connect("child-exited", lambda *_: window.destroy())
+    window.show_all()
+    terminal.grab_focus()
+
+    # VTE owns the resizable PTY. Keep the SSH process in the terminal service
+    # so stopping the desktop also closes this connection.
+    terminal.spawn_async(
+        Vte.PtyFlags.DEFAULT, None,
+        ["/bin/bash", "/usr/local/lib/debian-chrome/terminal.sh", "login"],
+        None, GLib.SpawnFlags(Vte.SPAWN_NO_SYSTEMD_SCOPE),
+        None, None, -1, None, started, None,
+    )
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
+DCHROME_TERMINAL_PY
     cat > "$stage/telegram.service" <<'DCHROME_TELEGRAM_SERVICE'
 [Unit]
 Description=Debian Chrome Telegram Desktop
@@ -3420,6 +3752,7 @@ DCHROME_WARP_SH
       <button id="clear-confirm">确认清空</button>
     </footer>
   </dialog>
+  <button id="copy-local" hidden>已复制到云桌面<span>复制到本机</span></button>
   <div id="notice" role="status" hidden></div>
 </body>
 </html>
@@ -3566,7 +3899,7 @@ textarea {
   resize: vertical;
 }
 footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-#notice {
+#notice, #copy-local {
   position: fixed;
   bottom: max(24px, env(safe-area-inset-bottom));
   left: 50%;
@@ -3578,8 +3911,11 @@ footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   color: var(--accent);
   border: var(--border);
   border-radius: 10px;
-  pointer-events: none;
 }
+#notice { pointer-events: none; }
+#copy-local { color: inherit; box-shadow: 0 3px 12px #0003; }
+#copy-local span { color: var(--accent); font-weight: 600; }
+#copy-local:hover span { text-decoration: underline; }
 DCHROME_WEB_STYLE_CSS
     cat > "$stage/web/client.js" <<'DCHROME_WEB_CLIENT_JS'
 import RFB from './core/rfb.js';
@@ -3596,6 +3932,7 @@ const fullscreen = byId('fullscreen');
 const screen = byId('screen');
 const selection = byId('selection');
 const selected = byId('selected');
+const copyLocal = byId('copy-local');
 const clearDialog = byId('clear-dialog');
 const clearCancel = byId('clear-cancel');
 const clearConfirm = byId('clear-confirm');
@@ -3606,6 +3943,8 @@ url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 let remote;
 let failures = 0;
 let pendingCopy;
+let contextCopyUntil = 0;
+let offerTimer;
 let noticeTimer;
 
 function connect() {
@@ -3624,7 +3963,11 @@ function connect() {
   session.resizeSession = true;
   session.background = '#10151e';
   session.addEventListener('clipboard', event => {
-    if (session === remote) pendingCopy?.(event.detail.text);
+    if (session !== remote) return;
+    const value = event.detail.text;
+    if (pendingCopy) pendingCopy(value);
+    else if (value && document.hasFocus() && Date.now() < contextCopyUntil) offerCopy(value);
+    else dismissOffer();
   });
   const timeout = setTimeout(() => session.disconnect(), 20000);
   session.addEventListener('connect', () => {
@@ -3643,6 +3986,7 @@ function connect() {
 
 function disconnected() {
   remote = null;
+  dismissOffer();
   pendingCopy?.(null);
   selection.close();
   editor.close();
@@ -3670,7 +4014,14 @@ function setMenu(open) {
 }
 
 toggle.onclick = () => setMenu(menu.hidden);
-screen.addEventListener('pointerdown', () => setMenu(false));
+screen.addEventListener('pointerdown', event => {
+  setMenu(false);
+  if (remote && event.isTrusted && event.button === 2) {
+    pendingCopy?.(null);
+    dismissOffer();
+    contextCopyUntil = Date.now() + 15000;
+  }
+}, true);
 tools.addEventListener('keydown', event => {
   if (event.key === 'Escape') setMenu(false);
 });
@@ -3695,6 +4046,7 @@ function notify(message) {
 
 // Use only the text of a user-initiated paste. Never poll the local clipboard.
 function paste(value) {
+  dismissOffer();
   if (!value) return notify('请粘贴纯文本');
   if (new Blob([value], {endings: 'transparent'}).size > 120 * 1024) {
     return notify('文本过长，请分段粘贴');
@@ -3704,11 +4056,31 @@ function paste(value) {
   ctrl(Key.XK_v, 'KeyV');
 }
 
-// Ignore unsolicited remote clipboard changes. One user gesture authorizes one reply.
-async function requestCopy() {
+function dismissOffer() {
+  clearTimeout(offerTimer);
+  contextCopyUntil = 0;
+  copyLocal.hidden = true;
+  copyLocal.onclick = null;
+}
+
+// A remote context menu action is invisible to noVNC. Require a local click
+// before writing anything, even if a remote app updates the clipboard.
+function offerCopy(value) {
+  dismissOffer();
+  byId('notice').hidden = true;
+  copyLocal.hidden = false;
+  copyLocal.onclick = () => {
+    remote?.focus();
+    requestCopy(value);
+  };
+  offerTimer = setTimeout(dismissOffer, 10000);
+}
+
+async function requestCopy(offeredText) {
   const session = remote;
+  dismissOffer();
   pendingCopy?.(null);
-  const result = new Promise(resolve => {
+  const result = offeredText ? Promise.resolve(offeredText) : new Promise(resolve => {
     const timeout = setTimeout(() => pendingCopy?.(''), 3500);
     pendingCopy = value => {
       clearTimeout(timeout);
@@ -3741,7 +4113,10 @@ async function requestCopy() {
   }
 }
 
-window.addEventListener('blur', () => pendingCopy?.(null));
+window.addEventListener('blur', () => {
+  dismissOffer();
+  pendingCopy?.(null);
+});
 screen.addEventListener('keydown', event => {
   if (!remote || !event.isTrusted || event.isComposing) return;
   // noVNC maps Command to Alt. Translate Mac editing shortcuts to Linux Ctrl.
@@ -3756,12 +4131,17 @@ screen.addEventListener('keydown', event => {
     event.stopPropagation();
     return;
   }
+  if (event.ctrlKey && (key === 'insert' || (event.shiftKey && key === 'c'))) {
+    requestCopy();
+    return; // noVNC forwards the shortcut to the terminal.
+  }
   if (event.shiftKey) return;
   if (key === 'c' || key === 'x') requestCopy();
   if (event.metaKey && ['a', 'c', 'x'].includes(key)) {
     event.stopPropagation();
     event.preventDefault();
-    ctrl(Key['XK_' + key], 'Key' + key.toUpperCase());
+    if (key === 'c') ctrl(Key.XK_Insert, 'Insert');
+    else ctrl(Key['XK_' + key], 'Key' + key.toUpperCase());
   }
 }, true);
 screen.addEventListener('paste', event => {
@@ -3772,7 +4152,8 @@ screen.addEventListener('paste', event => {
 byId('copy').onclick = () => {
   setMenu(false);
   requestCopy();
-  ctrl(Key.XK_c, 'KeyC');
+  // Works in both graphical apps and terminals without sending SIGINT.
+  ctrl(Key.XK_Insert, 'Insert');
 };
 byId('done').onclick = () => selection.close();
 selection.onclose = () => {
@@ -3820,6 +4201,7 @@ send.onclick = () => {
 for (const button of menu.querySelectorAll('[data-clear]')) {
   button.onclick = () => {
     setMenu(false);
+    dismissOffer();
     pendingCopy?.(null);
     const scope = button.dataset.clear;
     const restart = scope === 'restart';
@@ -3919,7 +4301,8 @@ install_manager() {
 
 install_files() {
     install -d -m 755 "$lib" "$lib/web" "$lib/extension"
-    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,downloads.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc} "$lib/"
+    install -m 644 "$stage"/{terminal.sh,terminal.py,terminal.service,ssh.sh,ssh.socket,ssh@.service,telegram.sh,telegram.service} "$lib/"
     install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager

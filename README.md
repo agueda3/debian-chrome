@@ -67,6 +67,12 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 
 桌面显示 `/var/lib/debian-chrome-documents/` 中的普通 `.txt` 文件。**已保存的文档在更新、重启和清空浏览器或 Telegram 资料后仍会保留**，所有登录此桌面的人都可读写。关闭桌面前请先保存，卸载前请另行备份。
 
+### 删除下载文件
+
+双击桌面「下载文件」，或在桌面空白处右键选择「下载文件」。根据浏览器和所在位置选中文件，右键选「删除…」、点底部「删除…」或按 `Delete`。核对文件名和目录后再确认，**文件将从 VPS 永久删除，不经过回收站**。按 `F5` 刷新列表。
+
+这里列出 Google Chrome 和 Chromium 各自家目录下的普通文件，以及 `Downloads` 和其子目录中的文件，包括当前的临时资料目录。隐藏文件、链接、浏览器配置目录和另存到其他位置的文件不会列出。浏览器的「打开文件」窗口仍用于选择文件。删除磁盘文件不会清除浏览器的下载历史。
+
 ### 中文输入与右键翻译
 
 - 桌面内置 Fcitx 5 本地拼音。点进输入框，把本机键盘切到英文，按 `Ctrl + 空格` 或点左侧「中英文切换」。输入拼音，按空格选首项或数字键选词。再次切换回英文后再输入终端命令。也可通过「输入文字」使用本机输入法。
@@ -122,7 +128,8 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 ### 复制粘贴
 
 - **本机到远程**　在本机复制文字，选中远程输入框，按 `Ctrl+V`，macOS 用 `⌘V`。也可以用「输入文字」面板粘贴中文。
-- **远程到本机**　在浏览器等图形应用中选中文字，按 `Ctrl+C` 或 `⌘C`，或点「复制到本机」。只选中文字不会改写本机剪贴板。终端中的 `Ctrl+C` 通常会中断前台命令，使用时请留意。
+- **SSH 终端**　用鼠标拖选文字，右键选「复制」，可在云桌面内右键「粘贴」。要传回本机，点网页底部短暂出现的「复制到本机」。没看到提示时，保持选中，点左侧「复制到本机」或按 `Ctrl+Insert`。终端也支持 `Ctrl+Shift+C`，部分本机浏览器会占用此快捷键。**终端里的 `Ctrl+C` 仍会中断前台命令。**
+- **浏览器等图形应用**　选中文字，按 `Ctrl+C` 或 `⌘C`，或点左侧「复制到本机」。只选中文字不会改写本机剪贴板。
 - 只传输纯文本，包括中文和表情。快捷粘贴单次上限 120 KiB，不轮询本地剪贴板。遇到权限限制时，可从弹窗手动复制。
 
 ## 可选的 Cloudflare WARP 出口
@@ -230,7 +237,7 @@ bash -n install.sh
 shellcheck -x install.sh src/*.sh tests/*.sh
 node --check web/client.js
 node --check extension/translate.js
-node --test tests/translation.cjs
+node --test tests/translation.cjs tests/clipboard.cjs
 bash tests/options.sh
 bash tests/packages.sh
 bash tests/settings.sh
