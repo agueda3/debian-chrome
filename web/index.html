@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-  <title>远程浏览器 · Debian 13</title>
+  <title>远程桌面 · Debian 13</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/client.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./client.js"></script>
 </head>
 <body>
-  <main id="screen" aria-label="远程 Chromium"></main>
+  <main id="screen" aria-label="远程桌面"></main>
 
   <section id="connection" role="status">
     <span id="spinner" aria-hidden="true"></span>
-    <h1 id="message">正在连接远程浏览器</h1>
+    <h1 id="message">正在连接远程桌面</h1>
     <p id="hint"></p>
-    <a href="/" class="primary" id="retry" hidden>立即重连</a>
+    <a href="./" class="primary" id="retry" hidden>立即重连</a>
     <noscript>请启用 JavaScript 后刷新页面。</noscript>
   </section>
 
@@ -24,9 +24,21 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
     </button>
     <div id="menu" hidden>
+      <button id="desktop">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+        显示桌面
+      </button>
+      <button id="switch-window">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="8" width="15" height="12" rx="2"/><path d="M7 8V6a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3"/></svg>
+        切换窗口
+      </button>
       <button id="address">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M7 9v6"/></svg>
-        选中地址栏
+        浏览器地址栏
+      </button>
+      <button id="ime" title="Ctrl + 空格">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="11" rx="1"/><path d="M12 2v20"/></svg>
+        中英文切换
       </button>
       <button id="paste">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>
@@ -44,16 +56,33 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
         <span>全屏</span>
       </button>
-      <a href="/">
+      <a href="./">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6m-6 0a8 8 0 1 1 2 7"/></svg>
         重新连接
       </a>
+      <hr>
+      <button data-clear="telegram" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10 22 3l-4 18-7-6-4 3v-5zm5 3 10-6-6 8"/></svg>
+        清空 Telegram 资料
+      </button>
+      <button data-clear="browser" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+        清空 Chrome 资料
+      </button>
+      <button data-clear="all" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
+        清空所有资料
+      </button>
+      <button data-clear="restart" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M7 5a9 9 0 1 0 10 0"/></svg>
+        重启并清空所有会话
+      </button>
     </div>
   </aside>
 
   <dialog id="editor" aria-labelledby="editor-title">
     <h1 id="editor-title">输入文字</h1>
-    <p>文字将粘贴到远程浏览器当前选中的输入框。</p>
+    <p>文字将粘贴到远程桌面当前选中的输入框。</p>
     <textarea id="text" aria-label="要粘贴的文字" autofocus autocomplete="off" autocapitalize="off"
               spellcheck="false" maxlength="16384" placeholder="在这里输入或粘贴文字"></textarea>
     <footer>
@@ -67,6 +96,22 @@
     <p>浏览器限制了自动写入。请按 Ctrl+C、⌘C 或长按选中的文字复制。</p>
     <textarea id="selected" aria-label="远程选中的文字" readonly spellcheck="false"></textarea>
     <footer><button id="done" class="primary">完成</button></footer>
+  </dialog>
+  <dialog id="clear-dialog" aria-labelledby="clear-title" aria-describedby="clear-details clear-result">
+    <h1 id="clear-title"></h1>
+    <div id="clear-details">
+      <p><span id="clear-action"></span><strong>清空后无法恢复。</strong></p>
+      <ul>
+        <li id="browser-data">Chrome（Chromium）的下载、书签、历史记录和登录信息等</li>
+        <li id="telegram-data">Telegram 的本地登录信息和缓存等</li>
+      </ul>
+      <p id="clear-preserved"></p>
+    </div>
+    <p id="clear-result" role="status"></p>
+    <footer>
+      <button id="clear-cancel" autofocus>取消</button>
+      <button id="clear-confirm">确认清空</button>
+    </footer>
   </dialog>
   <div id="notice" role="status" hidden></div>
 </body>

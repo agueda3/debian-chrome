@@ -1,6 +1,100 @@
 #!/bin/bash
 # Shared by installation and the local management command.
 declare -g defaults old_port ua port tls host warp cfg stage lib units
+sudo_rule=/etc/sudoers.d/debian-chrome-terminal
+declare -g chrome_persist telegram telegram_persist
+declare -g access_path
+
+valid_access_path() {
+    local LC_ALL=C
+    [[ $1 =~ ^[A-Za-z0-9_-]{1,96}$ ]]
+}
+
+normalize_path() {
+    local value=${1#/}
+    value=${value%/}
+    if [[ -z $1 || $1 == random ]]; then
+        access_path=$(openssl rand -hex 16) || return 1
+    elif valid_access_path "$value"; then
+        access_path=$value
+    else
+        return 1
+    fi
+}
+
+save_access_path() {
+    valid_access_path "$access_path" || fail '访问目录无效。'
+    printf '%s\n' "$access_path" > "$cfg/access-path.new"
+    chmod 600 "$cfg/access-path.new"
+    mv -f "$cfg/access-path.new" "$cfg/access-path"
+}
+
+load_desktop_config() {
+    # Existing installations predate this file and used incognito Chromium.
+    CHROME_PERSIST=private TELEGRAM=no TELEGRAM_PERSIST=yes
+    if [[ -f $cfg/desktop.conf ]]; then
+        # shellcheck source=/dev/null
+        source "$cfg/desktop.conf"
+    fi
+    chrome_persist=$CHROME_PERSIST telegram=$TELEGRAM telegram_persist=$TELEGRAM_PERSIST
+}
+
+save_desktop_config() {
+    printf 'CHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
+        "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
+    chmod 600 "$cfg/desktop.conf.new"
+    mv -f "$cfg/desktop.conf.new" "$cfg/desktop.conf"
+}
+
+install_telegram() {
+    if [[ -x /usr/bin/telegram-desktop ]]; then return; fi
+    local repo=/etc/apt/sources.list.d/debian-chrome-backports.sources
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 update
+    if ! apt-cache show telegram-desktop &>/dev/null; then
+        [[ ! -e $repo && ! -L $repo ]] || fail '当前软件源没有可用的 telegram-desktop。'
+        printf '%s\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' \
+            'Suites: trixie-backports' 'Components: main' \
+            'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > "$repo"
+        chmod 644 "$repo"
+        apt-get -o Acquire::Retries=3 update
+    fi
+    apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install \
+        --no-install-recommends --no-remove -y telegram-desktop
+}
+
+terminal_ready() {
+    local i
+    for ((i=0; i<80; i++)); do
+        if [[ -p /run/debian-chrome-terminal/open && -S /run/debian-chrome/clear.sock &&
+              -S /run/debian-chrome-telegram/clear.sock ]] &&
+            systemctl is-active -q debian-chrome-terminal; then
+            if [[ ${telegram:-no} != yes || -p /run/debian-chrome-telegram/open ]]; then return 0; fi
+        fi
+        sleep 0.25
+    done
+    echo '终端或 Telegram 服务未就绪。' >&2
+    return 1
+}
+
+set_terminal_admin() {
+    local file
+    if [[ $1 == no ]]; then
+        rm -f "$sudo_rule"
+        return
+    fi
+    [[ -f $lib/terminal.service && -f $units/debian-chrome-terminal.service &&
+       $(id -gn dchrome-term) == dchrome-term && $(id -u dchrome-term) != 0 ]] ||
+        fail '请先完整更新桌面。'
+    file=$(mktemp /etc/sudoers.d/.debian-chrome.XXXXXXXX)
+    printf '%s\n' 'dchrome-term ALL=(root) NOPASSWD: /usr/bin/su ""' > "$file"
+    chmod 0440 "$file"
+    if ! visudo -cqf "$file"; then
+        rm -f "$file"
+        fail 'sudo 授权规则检查失败。'
+    fi
+    mv -fT "$file" "$sudo_rule"
+}
 
 choose_password() {
     if [[ $defaults == yes ]]; then return; fi
@@ -97,8 +191,12 @@ render_units() {
     fi
     if [[ $warp == yes ]]; then
         sed -i '/^# WARP_UNIT/c\After=warp-svc.service\nWants=warp-svc.service
-            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket\nExecStartPre=/bin/bash /usr/local/lib/debian-chrome/warp.sh verify' "$stage/session.service"
+            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket' "$stage/session.service"
     fi
     install -m 644 "$stage/session.service" "$units/debian-chrome-session.service"
     install -m 644 "$stage/gateway.service" "$units/debian-chrome.service"
+    if [[ -f $lib/terminal.service ]]; then
+        install -m 644 "$lib/terminal.service" "$units/debian-chrome-terminal.service"
+        install -m 644 "$lib/telegram.service" "$units/debian-chrome-telegram.service"
+    fi
 }

@@ -48,8 +48,20 @@ main_update() {
     unpack_files
     # shellcheck source=src/settings.sh
     source "$stage/settings.sh"
+    terminal_ready() { :; }
+    check_terminal_account() { :; }
+    install_desktop_dependencies() { :; }
+    create_terminal_account() { touch "$root/new-account"; }
+    create_telegram_account() { touch "$root/tg-account"; }
+    # Called from the installer's EXIT handler after a simulated failure.
+    # shellcheck disable=SC2329
+    userdel() {
+        if [[ $1 == dchrome-term ]]; then rm "$root/new-account"; else rm "$root/tg-account"; fi
+    }
     # shellcheck source=src/update.sh
     source "$stage/update.sh"
+    # shellcheck disable=SC2329
+    remove_empty_state() { :; }
     update_installation
 }
 run_update() {
@@ -74,13 +86,19 @@ status=0
 run_update || status=$?
 [[ $status == 1 && -f $root/running && $(<"$lib/previous") == old && $(<"$bin") == old ]]
 grep -qx old "$units/debian-chrome-session.service"
+[[ ! -e $units/debian-chrome-terminal.service && ! -e $root/new-account ]]
+[[ ! -e $units/debian-chrome-telegram.service && ! -e $root/tg-account ]]
 diff -r "$root/original" "$cfg"
 
 rm "$root/fail"
-run_update
+run_update >/dev/null
+grep -Eq '^[a-f0-9]{32}$' "$cfg/access-path"
+cp -p "$cfg/access-path" "$root/original/"
 [[ -f $root/running && -x $bin && ! -f $lib/previous ]]
 cmp "$lib/session.sh" src/session.sh
 cmp "$bin" src/manage.sh
+cmp "$units/debian-chrome-terminal.service" src/terminal.service
+[[ -e $root/new-account ]]
 grep -q '^IPAddressDeny=any' "$units/debian-chrome-session.service"
 grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$units/debian-chrome.service"
 grep -q '^LoadCredential=key:' "$units/debian-chrome.service"
@@ -89,6 +107,7 @@ diff -r "$root/original" "$cfg"
 : > "$root/actions"
 run_update
 [[ ! -s $root/actions && -f $root/running ]]
+diff -r "$root/original" "$cfg"
 
 rm "$root/running"
 echo old > "$lib/session.sh"

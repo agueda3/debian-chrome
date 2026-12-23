@@ -13,6 +13,12 @@ bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
+terminal_admin=no
+chrome_persist='' telegram='' telegram_persist=''
+access_path=''
+desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
+                  fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
+                  tint2 xterm xdotool sudo fonts-dejavu-mono)
 unset access_password
 access_password=''
 defaults=no
@@ -22,13 +28,17 @@ fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
 usage() {
     cat <<'USAGE'
-Debian 13 远程 Chromium
+Debian 13 虚拟桌面
   sudo bash install.sh
   sudo bash install.sh --update         更新现有安装，保留配置、密码及证书
   sudo bash install.sh --update-menu    更新管理菜单及必要脚本，不重启服务
   sudo bash install.sh --defaults [--ua windows|macos|linux|native] [--port random|1-65535]
                        [--ssl yes|no] [--warp yes|no] [--host 公网IP]
-未指定的选项将交互询问。--defaults 使用 Windows、随机端口、HTTPS，关闭 WARP。
+                       [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
+                       [--path random|自定义目录]
+未指定的选项将交互询问。--defaults 使用原生 Chromium、随机端口、HTTPS，关闭 WARP。
+终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
+新安装默认保留 Chromium 资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
 全新安装或重装会设置新密码。交互时留空或使用 --defaults 将自动生成随机密码。
@@ -41,7 +51,7 @@ parse_args() {
         case "$1" in
             --defaults) defaults=yes ;;
             --accept-warp-terms) warp_terms=yes ;;
-            --ua|--port|--ssl|--host|--warp)
+            --ua|--port|--ssl|--host|--warp|--chrome-persist|--telegram|--telegram-persist|--path)
                 [[ -n ${2:-} ]] || fail "$1 需要一个值"
                 case "$1" in
                     --ua) ua=$2 ;;
@@ -49,6 +59,10 @@ parse_args() {
                     --ssl) tls=$2 ;;
                     --warp) warp=$2 ;;
                     --host) host=$2 ;;
+                    --path) access_path=$2 ;;
+                    --chrome-persist) chrome_persist=$2 ;;
+                    --telegram) telegram=$2 ;;
+                    --telegram-persist) telegram_persist=$2 ;;
                 esac
                 shift ;;
             -h|--help) usage; exit 0 ;;
@@ -69,14 +83,14 @@ choose_settings() {
     if [[ -z $ua && $defaults == no ]]; then manual=yes; fi
     while :; do
         if [[ $manual == yes ]]; then
-            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [1]：'
+            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [4]：'
             ua=$reply
         fi
         case ${ua,,} in
-            ''|1|windows) ua=windows; break ;;
+            1|windows) ua=windows; break ;;
             2|macos) ua=macos; break ;;
             3|linux) ua=linux; break ;;
-            4|native) ua=native; break ;;
+            ''|4|native) ua=native; break ;;
             *) [[ $manual == yes ]] || fail '无效的 UA'
                echo '请输入 1 到 4。' ;;
         esac
@@ -135,7 +149,60 @@ choose_settings() {
             [[ $port != 40000 ]] || fail '端口 40000 已预留给 WARP，请选择其他外部端口。' ;;
         *) fail '无效的 --warp 值' ;;
     esac
-    printf '将安装 Chromium，UA 为 %s，端口 %s，HTTPS %s，WARP %s。\n' "$ua" "$port" "$tls" "$warp"
+    printf '将安装虚拟桌面，UA 为 %s，端口 %s，HTTPS %s，WARP %s。\n' "$ua" "$port" "$tls" "$warp"
+}
+
+choose_access_path() {
+    local reply
+    if [[ $defaults == yes || -n $access_path ]]; then
+        normalize_path "$access_path" || fail '访问目录只允许 1–96 个英文字母、数字、下划线或短横线。'
+        return
+    fi
+    while :; do
+        prompt '桌面访问目录 [回车生成随机目录]：'
+        if normalize_path "$reply"; then return; fi
+        echo '仅支持 1–96 个英文字母、数字、下划线或短横线。'
+    done
+}
+
+choose_app_option() {
+    local value=$1 default=$2 question=$3 reply
+    if [[ -z $value && $defaults == no ]]; then
+        prompt "$question"
+        value=$reply
+    fi
+    case ${value,,} in
+        y|yes) printf yes ;;
+        n|no) printf no ;;
+        '') printf '%s' "$default" ;;
+        *) fail '应用选项仅接受 yes 或 no。' ;;
+    esac
+}
+
+choose_applications() {
+    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留 Chromium 登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
+    telegram=$(choose_app_option "$telegram" no '安装 Telegram Desktop？[y/N]：')
+    if [[ $telegram == yes ]]; then
+        telegram_persist=$(choose_app_option "$telegram_persist" yes '在 VPS 保留 Telegram 登录和缓存？[Y/n]：')
+    else
+        telegram_persist=yes
+    fi
+}
+
+choose_terminal_admin() {
+    local reply
+    terminal_admin=no
+    if [[ $defaults == yes ]]; then return; fi
+    echo '终端可以直接操作本机 VPS。授权免密 sudo su 后，所有能访问桌面的人均可取得 root。'
+    echo '请只向自己的 IP 开放 HTTPS，并使用独立强密码。'
+    while :; do
+        prompt '允许终端免密执行 sudo su？[y/N]：'
+        case ${reply,,} in
+            ''|n|no) return ;;
+            y|yes) terminal_admin=yes; return ;;
+            *) echo '请输入 y 或 n。' ;;
+        esac
+    done
 }
 
 install_packages() {
@@ -147,7 +214,53 @@ install_packages() {
         ca-certificates chromium chromium-l10n chromium-sandbox dbus-daemon \
         fonts-liberation fonts-noto-cjk fonts-noto-color-emoji iproute2 nftables \
         novnc openbox openssl python3 python3-aiohttp tigervnc-standalone-server \
-        util-linux x11-utils xauth "${extra[@]}"
+        util-linux x11-utils xauth "${desktop_packages[@]}" "${extra[@]}"
+}
+
+install_desktop_dependencies() {
+    local name missing=()
+    for name in "${desktop_packages[@]}"; do
+        if [[ $(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null || :) != installed ]]; then
+            missing+=("$name")
+        fi
+    done
+    if ((${#missing[@]})); then
+        echo '正在补齐桌面和本机终端的依赖…'
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o Acquire::Retries=3 update
+        apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y \
+            --no-install-recommends --no-remove "${missing[@]}"
+    fi
+}
+
+check_terminal_account() {
+    if [[ -f $units/debian-chrome-telegram.service && -f $lib/telegram.service ]]; then
+        [[ $(id -u dchrome-tg) != 0 && $(id -gn dchrome-tg) == dchrome-tg ]] ||
+            fail 'Telegram 账号不匹配，请检查 dchrome-tg。'
+    elif getent passwd dchrome-tg >/dev/null || getent group dchrome-tg >/dev/null ||
+        [[ -e $units/debian-chrome-telegram.service || -e /var/lib/debian-chrome-telegram ||
+           -e /run/debian-chrome-telegram ]]; then
+        fail '发现已有的同名 Telegram 账号、数据或服务，已取消操作。'
+    fi
+    if [[ -e $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
+        [[ $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term &&
+           $(getent passwd dchrome-term | cut -d: -f6) == /run/debian-chrome-terminal ]] ||
+            fail '终端专用账号不匹配，请检查 dchrome-term。'
+    elif getent passwd dchrome-term >/dev/null || getent group dchrome-term >/dev/null ||
+         [[ -e $sudo_rule || -L $sudo_rule || -e $units/debian-chrome-terminal.service ||
+            -e /run/debian-chrome-terminal || -e /var/lib/debian-chrome-browser ]]; then
+        fail '发现已有的同名终端账号、授权或服务，已取消操作。'
+    fi
+}
+
+create_terminal_account() {
+    useradd --system --user-group --no-create-home --home-dir /run/debian-chrome-terminal \
+        --shell /bin/bash dchrome-term
+}
+
+create_telegram_account() {
+    useradd --system --user-group --no-create-home --home-dir /var/lib/debian-chrome-telegram \
+        --shell /usr/sbin/nologin dchrome-tg
 }
 
 # Detect the local source address without contacting any IP-lookup service.
@@ -179,11 +292,18 @@ create_accounts() {
 }
 
 unpack_files() {
-    mkdir -p "$stage/web"
+    mkdir -p "$stage/web" "$stage/extension"
     cat > "$stage/session.sh" <<'DCHROME_SESSION_SH'
 #!/bin/bash
 set -euo pipefail
 umask 077
+
+# The desktop and Chromium share one private input-method bus. Only the
+# desktop signals readiness, after X11 and the launchers are in place.
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    exec env -u NOTIFY_SOCKET DESKTOP_NOTIFY_SOCKET="$NOTIFY_SOCKET" \
+        dbus-run-session -- /bin/bash "$0"
+fi
 
 # systemd provides a private /tmp and removes it when this service stops.
 export HOME XDG_RUNTIME_DIR DISPLAY XAUTHORITY
@@ -192,14 +312,16 @@ XDG_RUNTIME_DIR="$HOME/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p /tmp/.X11-unix
 DISPLAY=":$((100 + RANDOM % 800))"
-XAUTHORITY="$HOME/.Xauthority"
+XAUTHORITY=/run/debian-chrome/Xauthority
 touch "$XAUTHORITY"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+printf '%s\n' "$DISPLAY" >/run/debian-chrome/display
+chmod 0640 "$XAUTHORITY" /run/debian-chrome/display
 
 sock=/run/debian-chrome/screen.sock
-Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -noreset \
+Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -noreset -s 0 \
     -geometry 1440x900 -depth 24 -desktop Debian-Chrome \
-    -rfbport -1 -rfbunixpath "$sock" -rfbunixmode 0660 \
+    -rfbport -1 -rfbunixpath "$sock" -rfbunixmode 0600 \
     -SecurityTypes None -AlwaysShared -MaxDisconnectionTime 600 \
     -AcceptCutText=1 -SendCutText=1 -SendPrimary=0 -SetPrimary=0 &
 display_pid=$!
@@ -209,19 +331,272 @@ for ((i=0; i<200; i++)); do
     sleep 0.1
 done
 xdpyinfo >/dev/null
-chmod 0660 "$sock"
 
-# An empty Openbox menu prevents accidental desktop launches and shell shortcuts.
+# Only window management actions are bound. The desktop owns the launchers.
 cat > "$HOME/rc.xml" <<'XML'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <desktops><number>1</number></desktops>
+  <keyboard>
+    <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="BottomLeft BottomRight Bottom Left Right Top TopLeft TopRight">
+      <mousebind button="Left" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+  </mouse>
   <applications>
-    <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
+    <application class="Chromium" type="normal"><decor>no</decor><maximized>yes</maximized></application>
   </applications>
 </openbox_config>
 XML
 openbox --config-file "$HOME/rc.xml" &
 wm_pid=$!
+
+lib=/usr/local/lib/debian-chrome
+# shellcheck source=src/pinyin.sh
+source "$lib/pinyin.sh"
+# Keep the desktop usable with the web text editor if the IME fails to start.
+start_pinyin desktop || export DCHROME_IME_UNAVAILABLE=1
+tint2 -c "$lib/tint2rc" &
+panel_pid=$!
+NOTIFY_SOCKET="${DESKTOP_NOTIFY_SOCKET:-${NOTIFY_SOCKET:-}}" python3 -I "$lib/launcher.py" "$sock" &
+desktop_pid=$!
+wait -n "$desktop_pid" "$panel_pid" "$wm_pid" "$display_pid"
+DCHROME_SESSION_SH
+    cat > "$stage/desktop.py" <<'DCHROME_DESKTOP_PY'
+"""GTK desktop using the distribution's desktop-base artwork and application icons."""
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+BACKGROUNDS = Path("/usr/share/desktop-base/ceratopsian-theme/wallpaper/contents/images")
+ICONS = Path("/usr/share/icons")
+PANEL = 34
+
+
+def background(width, height):
+    # desktop-base supplies separate landscape, widescreen and portrait variants.
+    def distance(image):
+        w, h = image.stem.split("x")
+        return abs(int(w) / int(h) - width / height)
+
+    path = min(BACKGROUNDS.glob("*x*.svg"), key=distance,
+               default=Path("/usr/share/images/desktop-base/desktop-background"))
+    return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), width, height, False)
+
+
+def warn(text):
+    dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING,
+                               buttons=Gtk.ButtonsType.CLOSE, text=text)
+    dialog.connect("response", lambda widget, *args: widget.destroy())
+    dialog.show_all()
+
+
+def run(launch, ready, telegram=False):
+    window = Gtk.Window(title="Debian 13")
+    window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+    window.set_decorated(False)
+    window.set_keep_below(True)
+    window.set_skip_taskbar_hint(True)
+    window.set_skip_pager_hint(True)
+    window.connect("delete-event", lambda *_: True)
+
+    layout = Gtk.Overlay()
+    window.add(layout)
+    wallpaper = Gtk.Image()
+    layout.add(wallpaper)
+
+    model = Gtk.ListStore(str, GdkPixbuf.Pixbuf, str)
+    apps = [
+        ("browser", "Chromium", ICONS / "hicolor/48x48/apps/chromium.png"),
+        ("terminal", "终端", ICONS / "gnome/48x48/apps/utilities-terminal.png"),
+    ]
+    if telegram:
+        apps.append(("telegram", "Telegram", ICONS / "hicolor/48x48/apps/telegram.png"))
+    for key, name, icon in apps:
+        if not icon.is_file():
+            icon = Path("/usr/share/pixmaps/xterm_48x48.xpm")
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(icon), 48, 48, True)
+        model.append((name, pixbuf, key))
+
+    view = Gtk.IconView.new_with_model(model)
+    view.set_text_column(0)
+    view.set_pixbuf_column(1)
+    view.set_activate_on_single_click(True)
+    view.set_item_width(92)
+    view.set_item_padding(5)
+    view.set_margin(8)
+    view.set_margin_top(PANEL)
+    view.set_row_spacing(8)
+    view.set_halign(Gtk.Align.START)
+    view.set_valign(Gtk.Align.START)
+    view.connect("item-activated", lambda _, path: launch(model[path][2]))
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+        iconview { background: transparent; color: white; font: 10pt 'Noto Sans CJK SC';
+                   text-shadow: 0 1px 3px black; }
+        iconview:hover { background-color: rgba(255,255,255,0.13); }
+        iconview:selected { background-color: rgba(38,112,185,0.72); color: white; }
+    """)
+    view.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    layout.add_overlay(view)
+    screen = window.get_screen()
+
+    def resize(*_):
+        width, height = screen.get_width(), screen.get_height()
+        view.set_columns(1 if height > PANEL + 103 * len(apps) else len(apps))
+        wallpaper.set_from_pixbuf(background(width, height))
+        window.move(0, 0)
+        window.resize(width, height)
+
+    screen.connect("size-changed", resize)
+    resize()
+    window.show_all()
+    GLib.idle_add(ready)
+    Gtk.main()
+DCHROME_DESKTOP_PY
+    cat > "$stage/launcher.py" <<'DCHROME_LAUNCHER_PY'
+"""Launch the desktop applications without running a command shell as root."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+
+LIB = Path(__file__).resolve().parent
+sys.path.insert(0, str(LIB))
+import desktop
+import profiles
+
+SERVICES = {"terminal": "/run/debian-chrome-terminal/open",
+            "telegram": "/run/debian-chrome-telegram/open"}
+browser = None
+browser_lock = threading.Lock()
+resetting = threading.Event()
+
+
+def activate(app):
+    # Restrict the search to managed windows, including those minimized to the panel.
+    clients = subprocess.check_output(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"])
+    name = {"browser": b'"chromium"', "terminal": b'"dchrometerminal"', "telegram": b'telegram'}[app]
+    for xid in reversed(re.findall(rb"0x[0-9a-fA-F]+", clients)):
+        info = subprocess.run(["xprop", "-id", xid, "WM_CLASS", "_NET_WM_WINDOW_TYPE", "_NET_WM_PID"],
+                              stdout=subprocess.PIPE).stdout
+        if name in info.lower() and (app != "browser" or b"_NET_WM_WINDOW_TYPE_NORMAL" in info):
+            if app == "browser":
+                pid = re.search(rb"_NET_WM_PID[^=]*= ([0-9]+)", info)
+                try:
+                    if not pid or Path(f"/proc/{int(pid[1])}").stat().st_uid != os.getuid():
+                        continue
+                except OSError:
+                    continue
+            return subprocess.call(["xdotool", "windowactivate", xid]) == 0
+    return False
+
+
+def launch(app):
+    global browser
+    if resetting.is_set() or activate(app):
+        return
+    if app == "browser":
+        if browser_lock.acquire(blocking=False):
+            try:
+                if browser is None or browser.poll() is not None:
+                    browser = subprocess.Popen(["/bin/bash", LIB / "browser.sh"], start_new_session=True)
+            finally:
+                browser_lock.release()
+    elif app in SERVICES:
+        try:
+            fd = os.open(SERVICES[app], os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                os.write(fd, b"open\n")
+            finally:
+                os.close(fd)
+        except OSError:
+            desktop.warn("应用暂未就绪，请稍后再试，或通过 SSH 检查应用服务。")
+
+
+def check_browser():
+    global browser
+    if not browser_lock.acquire(blocking=False):
+        return True
+    try:
+        if browser is None or browser.poll() is None:
+            return True
+        code = browser.returncode
+        browser = None
+    finally:
+        browser_lock.release()
+    if code == 42:
+        desktop.warn("WARP 出口检查失败。请在管理菜单 5 中检查连接。")
+    elif code:
+        desktop.warn("浏览器已退出。请点击桌面图标重新打开。")
+    return True
+
+
+def clear_browser():
+    global browser
+    with browser_lock:
+        profiles.stop_group(browser)
+        browser = None
+        profiles.clear_contents(profiles.BROWSER_STATE)
+        profiles.clear_contents(Path.home() / "temporary-browser")
+
+
+def restart_desktop():
+    # The session supervisor watches this process. Allow the gateway to finish
+    # the response before the desktop exits and systemd starts a fresh display.
+    resetting.set()
+    threading.Timer(1.5, os._exit, args=(0,)).start()
+
+
+def ready():
+    # Do not show the client an empty X display before the desktop has mapped.
+    os.chmod(sys.argv[1], 0o660)
+    subprocess.run(["systemd-notify", "--ready"], check=True)
+    desktop.GLib.timeout_add_seconds(1, check_browser)
+    if os.environ.get("DCHROME_IME_UNAVAILABLE"):
+        desktop.warn("中文输入法未能启动。可使用左侧「输入文字」，或保存工作后重启桌面。")
+
+
+if __name__ == "__main__":
+    threading.Thread(target=profiles.serve, daemon=True,
+                     args=(Path("/run/debian-chrome"), clear_browser, restart_desktop)).start()
+    desktop.run(launch, ready, telegram=os.environ.get("TELEGRAM") == "yes")
+DCHROME_LAUNCHER_PY
+    cat > "$stage/browser.sh" <<'DCHROME_BROWSER_SH'
+#!/bin/bash
+set -euo pipefail
+umask 077
+# Missing settings mean an upgrade from the original incognito-only browser.
+privacy=()
+if [[ ${CHROME_PERSIST:-no} == yes ]]; then
+    HOME=/var/lib/debian-chrome-browser
+    mkdir -p "$HOME/Downloads"
+else
+    HOME="$HOME/temporary-browser"
+    mkdir -p "$HOME"
+    trap 'rm -rf -- "$HOME"' EXIT
+    if [[ ${CHROME_PERSIST:-private} == private ]]; then privacy=(--incognito); fi
+fi
+export HOME
 
 case "$UA" in
     windows) platform="Windows NT 10.0; Win64; x64" ;;
@@ -239,34 +614,235 @@ fi
 
 network=()
 case "$WARP" in
-    yes) network=(--proxy-server=socks5://127.0.0.1:40000 --disable-quic
+    yes) bash /usr/local/lib/debian-chrome/warp.sh verify || exit 42
+         network=(--proxy-server=socks5://127.0.0.1:40000 --disable-quic
                  --force-webrtc-ip-handling-policy=disable_non_proxied_udp
                  --dns-prefetch-disable) ;;
     no) network=(--no-proxy-server) ;;
     *) exit 1 ;;
 esac
 
-# Keep the session bus from notifying systemd before the browser window appears.
-env -u NOTIFY_SOCKET dbus-run-session -- chromium --lang=zh-CN --ozone-platform=x11 \
+env -u NOTIFY_SOCKET chromium --lang=zh-CN --ozone-platform=x11 --gtk-version=3 \
+    --load-extension=/usr/local/lib/debian-chrome/extension \
     --user-data-dir="$HOME/profile" "${ua_flags[@]}" "${network[@]}" \
-    --incognito --start-maximized --no-first-run --no-default-browser-check \
-    --disable-sync --disable-background-networking --disable-search-engine-choice-screen \
-    --disable-dev-shm-usage --disable-breakpad --disable-logging --password-store=basic &
-browser_pid=$!
+    "${privacy[@]}" --start-maximized --no-first-run --no-default-browser-check \
+    --disable-sync --disable-background-mode --disable-background-networking --disable-search-engine-choice-screen \
+    --disable-dev-shm-usage --disable-breakpad --disable-logging
+DCHROME_BROWSER_SH
+    cat > "$stage/tint2rc" <<'DCHROME_TINT2RC'
+rounded = 0
+border_width = 0
+background_color = #1d1d1d 100
 
-# Readiness means the browser has actually mapped a window, not just that X is up.
-for ((i=0; i<360; i++)); do
-    kill -0 "$browser_pid" "$wm_pid" "$display_pid"
-    if grep -q '0x[1-9a-fA-F]' < <(xprop -root _NET_CLIENT_LIST); then
-        systemd-notify --ready
-        wait -n "$browser_pid" "$wm_pid" "$display_pid"
-        exit 0
+rounded = 4
+background_color = #303030 100
+background_color_hover = #414141 100
+
+rounded = 4
+background_color = #4a4a4a 100
+
+panel_items = PTC
+panel_size = 100% 34
+panel_position = top center horizontal
+panel_padding = 6 3 6
+panel_background_id = 1
+panel_layer = top
+panel_dock = 0
+panel_monitor = all
+strut_policy = follow_size
+
+button = new
+button_icon = /usr/share/pixmaps/debian-logo.png
+button_text = 桌面
+button_font = Noto Sans CJK SC Bold 10
+button_font_color = #ffffff 100
+button_padding = 9 3 6
+button_background_id = 2
+button_lclick_command = xdotool key super+d
+
+taskbar_mode = single_desktop
+taskbar_padding = 0 0 5
+task_text = 1
+task_icon = 1
+task_maximum_size = 215 30
+task_padding = 8 4 6
+task_font = Noto Sans CJK SC 10
+task_font_color = #eeeeee 100
+task_active_font_color = #ffffff 100
+task_background_id = 2
+task_active_background_id = 3
+mouse_left = toggle_iconify
+mouse_right = none
+mouse_middle = none
+time1_format = %m月%d日   %H:%M
+time1_font = Noto Sans CJK SC Bold 10
+clock_font_color = #ecf5ff 100
+clock_padding = 10 0
+DCHROME_TINT2RC
+    cat > "$stage/terminal.service" <<'DCHROME_TERMINAL_SERVICE'
+[Unit]
+Description=Debian Chrome local terminal
+PartOf=debian-chrome-session.service
+BindsTo=debian-chrome-session.service
+After=debian-chrome-session.service
+
+[Service]
+Type=exec
+User=dchrome-term
+Group=dchrome
+RuntimeDirectory=debian-chrome-terminal
+RuntimeDirectoryMode=0750
+WorkingDirectory=/run/debian-chrome-terminal
+Environment=HOME=/run/debian-chrome-terminal SHELL=/bin/bash LANG=C.UTF-8
+UMask=0077
+ExecStart=/bin/bash /usr/local/lib/debian-chrome/terminal.sh
+Restart=on-failure
+RestartSec=2
+# Hang up interactive shells and reap the whole session, including sudo children.
+KillMode=control-group
+SendSIGHUP=yes
+TimeoutStopSec=5
+DCHROME_TERMINAL_SERVICE
+    cat > "$stage/terminal.sh" <<'DCHROME_TERMINAL_SH'
+#!/bin/bash
+set -euo pipefail
+
+# A local display number selects the X11 Unix socket across private /tmp mounts.
+display_file=/run/debian-chrome/display
+export XAUTHORITY=/run/debian-chrome/Xauthority
+if [[ ! -f $display_file || -L $display_file || ! -f $XAUTHORITY || -L $XAUTHORITY ]] ||
+    [[ $(stat -c %s "$display_file") != 5 ]] ||
+    ! IFS= read -r -n 5 DISPLAY < "$display_file" ||
+    [[ ! $DISPLAY =~ ^:[0-9]{3}$ ]]; then
+    echo '终端无法读取有效的本地显示配置。' >&2
+    exit 1
+fi
+export DISPLAY
+export XMODIFIERS=@im=fcitx
+export PS1='\u@\h:\w\$ '
+
+fifo=/run/debian-chrome-terminal/open
+mkfifo -m 0620 "$fifo"
+# Close the FIFO before starting xterm. Only one window accepts input at a time.
+while [[ -p $fifo && ! -L $fifo ]]; do
+    if ! IFS= read -r -n 5 request < "$fifo" || [[ $request != open ]]; then
+        continue
     fi
-    sleep 0.25
+    /usr/bin/xterm -class DChromeTerminal -title 终端 -u8 -tn xterm-256color \
+        -fa 'DejaVu Sans Mono' -fd 'Noto Sans Mono CJK SC' -fs 12 \
+        -bg '#111827' -fg '#e5e7eb' -cr '#67e8f9' -b 12 -sl 5000 \
+        -xrm '*utf8Title: true' -xrm '*color4: #60a5fa' \
+        -xrm '*inputMethod: fcitx' -xrm '*preeditType: OverTheSpot,Root' \
+        -xrm '*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)\nCtrl Shift <Key>c: copy-selection(CLIPBOARD)' \
+        -e /bin/bash --noprofile --norc -i || :
 done
-echo 'Chromium 未能及时显示窗口。' >&2
-exit 1
-DCHROME_SESSION_SH
+DCHROME_TERMINAL_SH
+    cat > "$stage/telegram.service" <<'DCHROME_TELEGRAM_SERVICE'
+[Unit]
+Description=Debian Chrome Telegram Desktop
+PartOf=debian-chrome-session.service
+BindsTo=debian-chrome-session.service
+After=debian-chrome-session.service
+
+[Service]
+Type=exec
+EnvironmentFile=-/etc/debian-chrome/desktop.conf
+User=dchrome-tg
+Group=dchrome
+RuntimeDirectory=debian-chrome-telegram
+RuntimeDirectoryMode=0750
+StateDirectory=debian-chrome-telegram
+StateDirectoryMode=0700
+WorkingDirectory=/run/debian-chrome-telegram
+Environment=LANG=C.UTF-8 QT_QPA_PLATFORM=xcb
+UMask=0077
+# The cleanup socket stays available even if a previously enabled app is hidden.
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/python3 -I /usr/local/lib/debian-chrome/profiles.py
+Restart=on-failure
+RestartSec=2
+# Give the launcher time to ask Telegram to flush its profile before shutdown.
+KillMode=control-group
+TimeoutStopSec=14
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=-/run/dbus -/run/user
+LimitCORE=0
+DCHROME_TELEGRAM_SERVICE
+    cat > "$stage/telegram.sh" <<'DCHROME_TELEGRAM_SH'
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+display_file=/run/debian-chrome/display
+export XAUTHORITY=/run/debian-chrome/Xauthority
+if [[ ! -f $display_file || -L $display_file || ! -f $XAUTHORITY || -L $XAUTHORITY ]] ||
+    [[ $(stat -c %s "$display_file") != 5 ]] ||
+    ! IFS= read -r -n 5 DISPLAY < "$display_file" ||
+    [[ ! $DISPLAY =~ ^:[0-9]{3}$ ]]; then
+    exit 1
+fi
+export DISPLAY
+
+run=/run/debian-chrome-telegram
+if [[ ${TELEGRAM_PERSIST:-yes} == yes ]]; then
+    HOME=/var/lib/debian-chrome-telegram
+else
+    HOME=$run/temporary
+    mkdir -m 0700 "$HOME"
+fi
+export HOME
+export XDG_RUNTIME_DIR="$run/runtime" XDG_DATA_HOME="$run/data"
+mkdir -m 0700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+
+# Keep Telegram's startup logs in /run. Only tdata follows the selected profile.
+workdir=$XDG_DATA_HOME/TelegramDesktop
+mkdir -p "$workdir" "$HOME/tdata"
+ln -sT "$HOME/tdata" "$workdir/tdata"
+# Qt runs under a different UID and needs its own input-method bus.
+# shellcheck source=src/pinyin.sh
+source /usr/local/lib/debian-chrome/pinyin.sh
+start_pinyin telegram || export QT_IM_MODULE=compose
+client=(/usr/bin/telegram-desktop -workdir "$workdir")
+
+shutdown() {
+    trap - TERM
+    if [[ -n ${first_client:-} ]] && kill -0 "$first_client" 2>/dev/null; then
+        timeout -k 1 5 "${client[@]}" -quit 3>&- || :
+    fi
+    fcitx5-remote -e || :
+    wait
+    exit 0
+}
+
+fifo=$run/open
+mkfifo -m 0620 "$fifo"
+exec 3<> "$fifo"
+trap shutdown TERM
+while IFS= read -r -n 5 request <&3; do
+    [[ $request == open ]] || continue
+    # A second invocation asks the existing instance to show its tray window.
+    # Allow at most the client and one activation request at a time.
+    if [[ -n ${activation:-} ]] && kill -0 "$activation" 2>/dev/null; then continue; fi
+    "${client[@]}" 3>&- &
+    latest=$!
+    if [[ -n ${first_client:-} ]] && kill -0 "$first_client" 2>/dev/null; then
+        activation=$latest
+    else
+        first_client=$latest
+    fi
+done
+DCHROME_TELEGRAM_SH
     cat > "$stage/guard.py" <<'DCHROME_GUARD_PY'
 """Build one nftables output filter for the dedicated browser UID."""
 from ipaddress import ip_address
@@ -334,16 +910,60 @@ DCHROME_GUARD_PY
 """Authenticated HTTP + WebSocket endpoint for a local, socket-only display."""
 import asyncio
 import hmac
+import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
+from time import monotonic
 
 from aiohttp import BasicAuth, WSMsgType, web
 
 SOCKET = "/run/debian-chrome/screen.sock"
 WEB = Path(__file__).parent / "web"
 NOVNC = Path("/usr/share/novnc")
+BROWSER = "/run/debian-chrome/clear.sock"
+TELEGRAM = "/run/debian-chrome-telegram/clear.sock"
+CLEAR_REQUESTS = {
+    "browser": ((BROWSER, b"clear\n"),),
+    "telegram": ((TELEGRAM, b"clear\n"),),
+    "all": ((BROWSER, b"clear\n"), (TELEGRAM, b"clear\n")),
+    "restart": ((TELEGRAM, b"clear\n"), (BROWSER, b"reset\n")),
+}
+
+
+async def clear_profiles(scope):
+    # Socket names and the entire wire protocol are fixed, independent of user input.
+    if not isinstance(scope, str) or scope not in CLEAR_REQUESTS:
+        raise ValueError("Invalid profile scope")
+    failure = None
+    for path, command in CLEAR_REQUESTS[scope]:
+        try:
+            async with asyncio.timeout(40):
+                reader, writer = await asyncio.open_unix_connection(path)
+                try:
+                    writer.write(command)
+                    await writer.drain()
+                    if await reader.readline() != b"ok\n":
+                        raise OSError("Profile cleanup failed")
+                finally:
+                    writer.close()
+                    await asyncio.wait_for(writer.wait_closed(), 1)
+        except (OSError, ValueError) as error:
+            # A request for both profiles should still reach the other service.
+            if scope != "all":
+                raise
+            failure = error
+    if failure is not None:
+        raise failure
+
+
+def scope_object(pairs):
+    # Reject duplicate keys before JSON decoding can silently discard one.
+    if len(pairs) != 1 or pairs[0][0] != "scope":
+        raise ValueError("Expected one scope")
+    return dict(pairs)
 
 
 async def relay(ws, reader, writer):
@@ -367,15 +987,33 @@ async def relay(ws, reader, writer):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path):
+def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path, access_path: str):
     if not password:
         raise ValueError("Missing password")
+    if not isinstance(access_path, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", access_path):
+        raise ValueError("Invalid access path")
+    prefix = f"/{access_path}/"
     expected = BasicAuth("chrome", password, encoding="utf-8").encode().encode("ascii")
+
+    # Only the bundled client and JS modules shipped by Debian are served.
+    assets = {"": web_root / "index.html",
+              "client.js": web_root / "client.js",
+              "style.css": web_root / "style.css"}
+    for folder in ("core", "vendor"):
+        for path in (novnc_root / folder).rglob("*.js"):
+            assets[path.relative_to(novnc_root).as_posix()] = path
 
     @web.middleware
     async def authenticate(request, handler):
-        provided = request.headers.get("Authorization", "").encode("utf-8", "replace")
-        if not hmac.compare_digest(expected, provided):
+        # Check the unmodified target before offering a Basic challenge. Neither
+        # the static assets nor the WebSocket endpoint use URL escapes or queries.
+        raw = request.raw_path
+        # Reject legacy asset URLs even if the chosen directory is core or vendor.
+        if (not raw.startswith(prefix) or raw[1:] in assets or raw != request.path or "%" in raw
+                or "\\" in raw or "//" in raw or any(s in (".", "..") for s in raw.split("/"))):
+            raise web.HTTPForbidden()
+        provided = request.headers.getall("Authorization", [])
+        if len(provided) != 1 or not hmac.compare_digest(expected, provided[0].encode("utf-8", "replace")):
             raise web.HTTPUnauthorized(headers={
                 "WWW-Authenticate": 'Basic realm="debian-chrome", charset="UTF-8"'
             })
@@ -394,24 +1032,48 @@ def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path
             ),
         })
 
-    # Only the bundled client and JS modules shipped by Debian are served.
-    assets = {"/": web_root / "index.html",
-              "/client.js": web_root / "client.js",
-              "/style.css": web_root / "style.css"}
-    for folder in ("core", "vendor"):
-        for path in (novnc_root / folder).rglob("*.js"):
-            assets["/" + path.relative_to(novnc_root).as_posix()] = path
-
     async def static(request):
-        path = assets.get(request.path)
+        path = assets.get(request.raw_path[len(prefix):])
         if not path:
             raise web.HTTPNotFound()
         return web.FileResponse(path)
 
-    async def screen(request):
-        host = request.headers.get("Host")
-        if not host or request.headers.getall("Origin", []) != [f"{request.scheme}://{host}"]:
+    def require_same_origin(request):
+        hosts = request.headers.getall("Host", [])
+        if (len(hosts) != 1 or not hosts[0]
+                or request.headers.getall("Origin", []) != [f"{request.scheme}://{hosts[0]}"]):
             raise web.HTTPForbidden()
+
+    clearing = asyncio.Lock()
+    last_success = {}
+
+    async def clear(request):
+        require_same_origin(request)
+        if (request.headers.getall("Sec-Fetch-Site", []) not in ([], ["same-origin"])
+                or request.headers.getall("X-Debian-Chrome", []) != ["clear"]):
+            raise web.HTTPForbidden()
+        if (len(request.headers.getall("Content-Type", [])) != 1
+                or request.content_type != "application/json" or "Content-Encoding" in request.headers):
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data = json.loads((await request.read()).decode("utf-8"), object_pairs_hook=scope_object)
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        scope = data.get("scope") if isinstance(data, dict) else None
+        if not isinstance(scope, str) or scope not in CLEAR_REQUESTS:
+            raise web.HTTPBadRequest()
+        if clearing.locked() or (scope in last_success and monotonic() - last_success[scope] < 2):
+            raise web.HTTPConflict()
+        async with clearing:
+            try:
+                await clear_profiles(scope)
+            except Exception:
+                raise web.HTTPServiceUnavailable() from None
+            last_success[scope] = monotonic()
+        return web.Response(status=204)
+
+    async def screen(request):
+        require_same_origin(request)
         ws = web.WebSocketResponse(compress=False, heartbeat=30, timeout=3)
         if not ws.can_prepare(request).ok:
             raise web.HTTPBadRequest()
@@ -427,16 +1089,18 @@ def create_app(password: str, socket_path: str, web_root: Path, novnc_root: Path
         await ws.close()
         return ws
 
-    app = web.Application(middlewares=[authenticate])
+    app = web.Application(middlewares=[authenticate], client_max_size=256)
     app.on_response_prepare.append(headers)
-    app.router.add_get("/ws", screen)
-    app.router.add_get("/{asset:.*}", static)
+    app.router.add_post(prefix + "clear", clear)
+    app.router.add_get(prefix + "ws", screen)
+    app.router.add_get(prefix + "{asset:.*}", static)
     return app
 
 
 def main():
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     password = (credentials / "password").read_text(encoding="utf-8").rstrip("\n")
+    access_path = (credentials / "access-path").read_text(encoding="ascii").removesuffix("\n")
     tls = None
     if os.environ["TLS"] == "yes":
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -445,7 +1109,7 @@ def main():
     hosts = ["0.0.0.0"]
     if socket.has_ipv6 and Path("/proc/net/if_inet6").exists():
         hosts.append("::")
-    web.run_app(create_app(password, SOCKET, WEB, NOVNC),
+    web.run_app(create_app(password, SOCKET, WEB, NOVNC, access_path),
                 host=hosts, port=int(os.environ["PORT"]), ssl_context=tls,
                 shutdown_timeout=2, access_log=None, print=None)
 
@@ -457,25 +1121,36 @@ DCHROME_GATEWAY_PY
 """Check login, client assets and the actual RFB connection before reporting success."""
 import asyncio
 from pathlib import Path
+import re
 import sys
 
 from aiohttp import BasicAuth, ClientSession, ClientTimeout
 from yarl import URL
 
+CONFIG = Path("/etc/debian-chrome")
+
 
 async def check(url, gateway_only=False):
-    password = Path("/etc/debian-chrome/password").read_text(encoding="utf-8").rstrip("\n")
+    access_path = (CONFIG / "access-path").read_text(encoding="ascii").removesuffix("\n")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", access_path):
+        raise RuntimeError("访问目录配置无效")
+    base = url + access_path + "/"
+    password = (CONFIG / "password").read_text(encoding="utf-8").rstrip("\n")
     auth = BasicAuth("chrome", password, encoding="utf-8")
     async with ClientSession(timeout=ClientTimeout(total=10)) as client:
-        async with client.get(url, ssl=False) as response:
-            if response.status != 401:
+        async with client.get(url, ssl=False, allow_redirects=False) as response:
+            if response.status != 403 or "WWW-Authenticate" in response.headers:
+                raise RuntimeError("根路径访问限制异常")
+        async with client.get(base, ssl=False, allow_redirects=False) as response:
+            if response.status != 401 or not response.headers.get("WWW-Authenticate", "").startswith("Basic "):
                 raise RuntimeError("登录验证异常")
         for asset in ("", "client.js", "style.css", "core/rfb.js"):
-            async with client.get(url + asset, auth=auth, ssl=False) as response:
-                response.raise_for_status()
+            async with client.get(base + asset, auth=auth, ssl=False, allow_redirects=False) as response:
+                if response.status != 200:
+                    raise RuntimeError("远程桌面资源检查失败")
         if gateway_only:
             return
-        async with client.ws_connect(url + "ws", origin=str(URL(url).origin()),
+        async with client.ws_connect(base + "ws", origin=str(URL(url).origin()),
                                      auth=auth, ssl=False) as ws:
             data = b""
             while len(data) < 12:
@@ -491,20 +1166,252 @@ async def main():
             return
         except Exception:
             if attempt == 14:
-                raise
+                # Client errors can include the private access URL.
+                raise SystemExit("连接检查失败，请检查网页入口和桌面服务。") from None
             await asyncio.sleep(1)
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 DCHROME_CHECK_PY
+    cat > "$stage/profiles.py" <<'DCHROME_PROFILES_PY'
+"""Clear only one application's own data as its unprivileged service user."""
+import os
+from pathlib import Path
+import pwd
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import time
+
+LIB = Path(__file__).resolve().parent
+TELEGRAM_RUN = Path("/run/debian-chrome-telegram")
+TELEGRAM_STATE = Path("/var/lib/debian-chrome-telegram")
+BROWSER_STATE = Path("/var/lib/debian-chrome-browser")
+
+
+def clear_contents(folder):
+    # Do not follow application-created links, including links in the profile.
+    if folder.is_symlink() or not shutil.rmtree.avoids_symlink_attacks:
+        raise OSError("Unsafe profile root")
+    if not folder.exists():
+        return
+    for entry in folder.iterdir():
+        if not entry.is_symlink() and entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+def stop_group(child, graceful=False):
+    if child is None or child.poll() is not None:
+        return
+    # Each app has a separate process group. Never signal the desktop or terminal.
+    try:
+        if graceful:
+            child.terminate()
+        else:
+            os.killpg(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            pass
+        # The launcher may have exited before the actual application.
+        for _ in range(20):
+            os.killpg(child.pid, 0)
+            time.sleep(0.1)
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait(timeout=3)
+
+
+def serve(directory, clear, reset=None):
+    """Only allow local cleanup and optional desktop restart. No filenames or shell input."""
+    gateway = pwd.getpwnam("dchrome-web").pw_uid
+    path = directory / "clear.sock"
+    path.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        path.chmod(0o660)
+        server.listen(4)
+        while True:
+            client, _ = server.accept()
+            with client:
+                client.settimeout(3)
+                try:
+                    _, uid, _ = struct.unpack("3i", client.getsockopt(
+                        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+                    if uid != gateway:
+                        continue
+                    with client.makefile("rb") as stream:
+                        command = stream.readline(7)
+                    if command != b"clear\n" and not (command == b"reset\n" and reset):
+                        continue
+                    clear()
+                    client.sendall(b"ok\n")
+                    if command == b"reset\n":
+                        reset()
+                except (OSError, subprocess.SubprocessError):
+                    # A failed or interrupted request must not imply success.
+                    continue
+
+
+def telegram():
+    enabled = os.environ.get("TELEGRAM") == "yes"
+    child = None
+
+    def start():
+        nonlocal child
+        if not enabled:
+            return
+        child = subprocess.Popen(["/bin/bash", LIB / "telegram.sh"], start_new_session=True)
+        # The launcher initializes a private input method before opening its FIFO.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if child.poll() is not None:
+                break
+            if (TELEGRAM_RUN / "open").is_fifo():
+                return
+            time.sleep(0.05)
+        raise OSError("Telegram launcher unavailable")
+
+    def clear():
+        stop_group(child, graceful=True)
+        # The FIFO and the private run directory belong to this service only.
+        (TELEGRAM_RUN / "open").unlink(missing_ok=True)
+        for name in ("runtime", "data", "temporary"):
+            location = TELEGRAM_RUN / name
+            if location.is_symlink():
+                location.unlink()
+            elif location.exists():
+                shutil.rmtree(location)
+        clear_contents(TELEGRAM_STATE)
+        start()
+
+    def shutdown(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        start()
+        serve(TELEGRAM_RUN, clear)
+    finally:
+        stop_group(child, graceful=True)
+
+
+if __name__ == "__main__":
+    telegram()
+DCHROME_PROFILES_PY
+    cat > "$stage/pinyin.sh" <<'DCHROME_PINYIN_SH'
+#!/bin/bash
+# A small local Pinyin profile. No cloud candidates or persistent typing history.
+start_pinyin() {
+    local base=$XDG_RUNTIME_DIR/fcitx-home
+    local disabled=clipboard,cloudpinyin,wayland,waylandim,kimpanel,notificationitem
+    if [[ $1 == telegram ]]; then disabled+=,xim; fi
+    mkdir -p "$base/config/fcitx5" "$base/cache" "$base/data" || return 1
+    cat > "$base/config/fcitx5/profile" <<'PROFILE' || return 1
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+PROFILE
+    XDG_CONFIG_HOME="$base/config" XDG_DATA_HOME="$base/data" XDG_CACHE_HOME="$base/cache" \
+        fcitx5 -D -u classicui --disable="$disabled" &
+    local daemon=$! i
+    for ((i=0; i<100; i++)); do
+        if fcitx5-remote --check &>/dev/null; then
+            export XMODIFIERS=@im=fcitx GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx
+            return 0
+        fi
+        kill -0 "$daemon" || return 1
+        sleep 0.1
+    done
+    kill "$daemon" 2>/dev/null || :
+    return 1
+}
+DCHROME_PINYIN_SH
+    cat > "$stage/extension/manifest.json" <<'DCHROME_EXTENSION_MANIFEST_JSON'
+{
+  "manifest_version": 3,
+  "name": "右键翻译为简体中文",
+  "version": "1.0.0",
+  "description": "仅在点击右键翻译菜单时，将网页地址或选中文字发送给 Google 翻译，并在新标签页打开结果。请勿提交含有敏感信息的网址或文字。",
+  "permissions": ["contextMenus"],
+  "background": {
+    "service_worker": "translate.js"
+  }
+}
+DCHROME_EXTENSION_MANIFEST_JSON
+    cat > "$stage/extension/translate.js" <<'DCHROME_EXTENSION_TRANSLATE_JS'
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    const documentUrlPatterns = ['http://*/*', 'https://*/*'];
+    // Only one command matches at a time, so Chromium need not group them.
+    chrome.contextMenus.create({
+      id: 'page', title: '翻译此页', contexts: ['page'], documentUrlPatterns
+    });
+    chrome.contextMenus.create({
+      id: 'selection', title: '翻译选中文字', contexts: ['selection'], documentUrlPatterns
+    });
+  });
+});
+
+function webUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url;
+  } catch {
+    // No usable page URL.
+  }
+}
+
+chrome.contextMenus.onClicked.addListener(info => {
+  const page = webUrl(info.pageUrl);
+  if (!page || (info.frameUrl && !webUrl(info.frameUrl))) return;
+
+  const target = new URL('https://translate.google.com/?sl=auto&tl=zh-CN');
+  if (info.menuItemId === 'selection') {
+    if (!info.selectionText?.trim()) return;
+    target.searchParams.set('text', info.selectionText);
+    target.searchParams.set('op', 'translate');
+  } else if (info.menuItemId === 'page') {
+    // Omit embedded credentials and client-side fragments.
+    page.username = '';
+    page.password = '';
+    page.hash = '';
+    target.pathname = '/translate';
+    target.searchParams.set('u', page.href);
+  } else {
+    return;
+  }
+  chrome.tabs.create({url: target.href});
+});
+DCHROME_EXTENSION_TRANSLATE_JS
     cat > "$stage/update.sh" <<'DCHROME_UPDATE_SH'
 #!/bin/bash
-# Sourced by the installer, under its lock. No writes to /etc/debian-chrome.
+# Sourced under the install lock. Only add an access path when migrating old installs.
 declare -g cfg lib bin units stage work switching
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
+added_terminal=no
+added_telegram=no
+added_path=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -516,6 +1423,8 @@ program_matches() {
     cmp -s "$work/debian-chrome" "$bin" &&
         cmp -s "$work/debian-chrome.service" "$units/debian-chrome.service" &&
         cmp -s "$work/debian-chrome-session.service" "$units/debian-chrome-session.service" &&
+        cmp -s "$work/debian-chrome-terminal.service" "$units/debian-chrome-terminal.service" &&
+        cmp -s "$work/debian-chrome-telegram.service" "$units/debian-chrome-telegram.service" &&
         diff -qr --exclude=__pycache__ "$work/new" "$lib" >/dev/null
 }
 
@@ -526,12 +1435,21 @@ finish_update() {
     set +e
     if [[ $switching == yes ]]; then
         echo '更新未完成，正在恢复旧程序和服务。' >&2
+        if [[ $added_path == yes ]]; then rm -f "$cfg/access-path" "$cfg/access-path.new" || restored=no; fi
         if [[ -d $work/old/lib ]]; then
             systemctl stop debian-chrome.service debian-chrome-session.service || restored=no
             if [[ -e $lib ]]; then mv -T "$lib" "$work/failed" || restored=no; fi
             mv -T "$work/old/lib" "$lib" || restored=no
             cp -p "$work/old/debian-chrome" "$bin" || restored=no
             cp -p "$work/old/"*.service "$units/" || restored=no
+            if [[ $added_terminal == yes ]]; then
+                rm -f "$units/debian-chrome-terminal.service" || restored=no
+                remove_empty_state /var/lib/debian-chrome-browser
+            fi
+            if [[ $added_telegram == yes ]]; then
+                rm -f "$units/debian-chrome-telegram.service" || restored=no
+                remove_empty_state /var/lib/debian-chrome-telegram
+            fi
             systemctl daemon-reload || restored=no
         fi
         if ((${#active[@]})); then
@@ -541,6 +1459,8 @@ finish_update() {
         if [[ $restored == yes ]]; then
             echo '已恢复旧程序，配置和密码未变。' >&2
         fi
+        if [[ $added_terminal == yes ]]; then userdel dchrome-term || restored=no; fi
+        if [[ $added_telegram == yes ]]; then userdel dchrome-tg || restored=no; fi
     fi
     if [[ $restored == yes ]]; then
         rm -rf -- "$work"
@@ -551,10 +1471,22 @@ finish_update() {
     exit "$rc"
 }
 
+remove_empty_state() {
+    # The preflight rejected any existing directory. Never remove user files.
+    if [[ -d $1 ]] && ! rmdir "$1"; then
+        printf '已保留非空资料目录，请在重试前检查 %s。\n' "$1" >&2
+    fi
+}
+
 update_installation() {
     local scheme=http unit state
     # shellcheck source=/dev/null
     source "$cfg/config"
+    load_desktop_config
+    if [[ -f $cfg/access-path ]]; then
+        access_path=$(<"$cfg/access-path")
+        valid_access_path "$access_path" || fail '原访问目录无效，已取消更新。'
+    fi
     port=${PORT:-} tls=${TLS:-} warp=${WARP:-}
     [[ ${UA:-} =~ ^(windows|macos|linux|native)$ && -n ${HOST:-} &&
         $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 &&
@@ -569,7 +1501,7 @@ update_installation() {
     trap finish_update EXIT
     trap 'exit 130' HUP INT TERM
     stage_program
-    if program_matches; then
+    if [[ -f $cfg/access-path ]] && program_matches; then
         echo '当前已是最新版本，无需重启。'
         return
     fi
@@ -585,25 +1517,53 @@ update_installation() {
         fail '网页入口仍在运行，但浏览器未就绪。请稍后重试，或先停止服务再更新。'
     fi
     WARP="$warp" python3 -I "$stage/guard.py" check
+    check_terminal_account
+    install_desktop_dependencies
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
+    if [[ -f $units/debian-chrome-terminal.service ]]; then
+        cp -p "$units/debian-chrome-terminal.service" "$work/old/"
+    fi
+    if [[ -f $units/debian-chrome-telegram.service ]]; then
+        cp -p "$units/debian-chrome-telegram.service" "$work/old/"
+    fi
     echo '正在更新程序，保留现有配置、密码和证书…'
     switching=yes
+    if [[ ! -f $cfg/access-path ]]; then
+        added_path=yes
+        normalize_path random
+        save_access_path
+    fi
+    if [[ ! -f $work/old/debian-chrome-terminal.service ]]; then
+        create_terminal_account
+        added_terminal=yes
+    fi
+    if [[ ! -f $work/old/debian-chrome-telegram.service ]]; then
+        create_telegram_account
+        added_telegram=yes
+    fi
     systemctl stop debian-chrome.service debian-chrome-session.service
     mv -T "$lib" "$work/old/lib"
     mv -T "$work/new" "$lib"
     install -m 755 "$work/debian-chrome" "$bin"
-    install -m 644 "$work"/debian-chrome{,-session}.service "$units/"
+    install -m 644 "$work"/debian-chrome{,-session,-terminal,-telegram}.service "$units/"
     systemctl daemon-reload
     if ((${#active[@]})); then
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
+        terminal_ready
         if [[ ${active[0]} == debian-chrome.service ]]; then
             python3 -I "$lib/check.py" "$scheme://127.0.0.1:$port/"
         fi
     fi
     switching=no
     echo '更新完成。配置、密码和证书已保留。'
+    if [[ $added_path == yes ]]; then
+        local address=$HOST
+        if [[ $address == *:* ]]; then address="[$address]"; fi
+        printf '首次启用访问目录，原根地址现返回 403。请使用新地址  %s://%s:%s/%s/\n' \
+            "$scheme" "$address" "$port" "$access_path"
+    fi
 }
 DCHROME_UPDATE_SH
     cat > "$stage/fetch.py" <<'DCHROME_FETCH_PY'
@@ -731,6 +1691,12 @@ load_config() {
     local address=$host
     if [[ $address == *:* ]]; then address="[$address]"; fi
     url="$scheme://$address:$port/"
+    if [[ -s access-path ]]; then
+        access_path=$(<access-path)
+        valid_access_path "$access_path" || fail '访问目录配置无效。'
+        url+="$access_path/"
+    fi
+    load_desktop_config
 }
 
 show_endpoint() {
@@ -748,6 +1714,8 @@ show_endpoint() {
 show_info() {
     show_endpoint
     printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
+    if [[ -e $sudo_rule ]]; then echo '终端免密 sudo su 已开启，登录桌面即可获得 root 权限。'
+    else echo '终端免密 sudo su 已关闭。'; fi
 }
 
 confirm() {
@@ -771,7 +1739,7 @@ state_label() {
 }
 
 menu() {
-    local choice cmd web_state browser_state platform ssl_label warp_label
+    local choice cmd web_state browser_state platform ssl_label warp_label admin_label telegram_label storage
     while :; do
         load_config
         web_state=$(systemctl is-active "$service" || :)
@@ -787,7 +1755,9 @@ menu() {
         ssl_label=关闭 warp_label=关闭
         if [[ $tls == yes ]]; then ssl_label=开启; fi
         if [[ $warp == yes ]]; then warp_label=开启; fi
-        printf '网页入口 %s    浏览器 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
+        admin_label=关闭
+        if [[ -e $sudo_rule ]]; then admin_label=开启; fi
+        printf '网页入口 %s    桌面 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
         printf '  1  修改浏览器 UA    [%s]\n' "$platform"
         printf '  2  修改访问端口     [%s]\n' "$port"
         printf '  3  修改访问密码\n'
@@ -799,8 +1769,17 @@ menu() {
         else
             echo '  8  启动服务'
         fi
-        printf '  9  重启并清空浏览会话\n 10  一键更新（GitHub，保留配置和密码，有更新时清空会话）\n 11  一键卸载\n  0  退出\n\n'
-        read -rp '请选择 [0-11]：' choice || return 0
+        printf '  9  重启并清空桌面会话\n 10  一键更新（GitHub，保留配置和密码，有更新时清空会话）\n 11  一键卸载\n'
+        telegram_label=关闭 storage=临时无痕
+        if [[ $chrome_persist == yes ]]; then storage=保留; fi
+        if [[ $chrome_persist == no ]]; then storage=临时; fi
+        if [[ $telegram == yes ]]; then
+            telegram_label=临时
+            if [[ $telegram_persist == yes ]]; then telegram_label=保留登录; fi
+        fi
+        printf ' 12  终端免密 sudo su [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
+        printf ' 14  Chromium 资料    [%s]\n 15  修改访问目录\n  0  退出\n\n' "$storage"
+        read -rp '请选择 [0-15]：' choice || return 0
         case "$choice" in
             1) cmd=ua ;;
             2) cmd=port ;;
@@ -817,12 +1796,16 @@ menu() {
             11)
                 if "$bin" uninstall; then return 0; fi
                 continue ;;
+            12) cmd='admin' ;;
+            13) cmd=telegram ;;
+            14) cmd=storage ;;
+            15) cmd=path ;;
             0|q|Q) return 0 ;;
-            *) echo '请输入 0 到 11。'; continue ;;
+            *) echo '请输入 0 到 15。'; continue ;;
         esac
         # Run one action per process so cancellation or a failed change returns here.
         if [[ $cmd == stop || $cmd == restart ]]; then
-            read -rp '当前标签页和临时数据会被清空，继续吗？[y/N]：' choice || return 0
+            read -rp '桌面和终端将关闭，临时资料会清空，继续吗？[y/N]：' choice || return 0
             [[ ${choice,,} == y || ${choice,,} == yes ]] || continue
         fi
         "$bin" "$cmd" || :
@@ -832,6 +1815,36 @@ menu() {
 select_change() {
     local reply
     case "$1" in
+        path)
+            [[ -f access-path ]] || fail '请先在菜单选择 10 完成升级。'
+            read -rp '输入新访问目录 [回车随机]：' reply || exit 0
+            normalize_path "$reply" || fail '仅支持 1–96 个英文字母、数字、下划线或短横线。'
+            [[ $access_path != "$(<access-path)" ]] || { echo '目录未改变。'; exit 0; } ;;
+        telegram|storage)
+            [[ -f $lib/telegram.service ]] || fail '请先在菜单选择 10 完成升级。'
+            if [[ $1 == telegram ]]; then
+                read -rp '1 启用并保留登录  2 启用临时模式  3 关闭  0 返回：' reply || exit 0
+                case $reply in
+                    1) telegram=yes telegram_persist=yes ;;
+                    2) telegram=yes telegram_persist=no ;;
+                    3) telegram=no ;;
+                    ''|0) exit 0 ;;
+                    *) fail '无效选项。' ;;
+                esac
+            else
+                read -rp '1 保留资料和历史记录  2 临时资料  3 临时无痕（默认禁用扩展）  0 返回：' reply || exit 0
+                case $reply in
+                    1) chrome_persist=yes ;;
+                    2) chrome_persist=no ;;
+                    3) chrome_persist=private ;;
+                    ''|0) exit 0 ;;
+                    *) fail '无效选项。' ;;
+                esac
+            fi
+            if [[ $chrome_persist == "$CHROME_PERSIST" && $telegram == "$TELEGRAM" &&
+                  $telegram_persist == "$TELEGRAM_PERSIST" ]]; then echo '设置未改变。'; exit 0; fi
+            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？'
+            if [[ $1 == telegram && $telegram == yes ]]; then install_telegram; fi ;;
         ua)
             read -rp '1 Windows  2 macOS  3 Linux  4 原生 Chromium（不覆盖 UA）  0 返回：' reply || exit 0
             case ${reply,,} in
@@ -843,7 +1856,7 @@ select_change() {
                 *) fail '无效的 UA 选项。' ;;
             esac
             [[ $ua != "$UA" ]] || { echo 'UA 未改变。'; exit 0; }
-            confirm '修改 UA 会重建浏览器并清空当前标签页，继续吗？' ;;
+            confirm '修改 UA 会重建桌面并结束终端会话，继续吗？' ;;
         port)
             read -rp '输入新端口 [回车随机，0 返回]：' port || exit 0
             case "$port" in
@@ -870,11 +1883,11 @@ select_change() {
                     [[ $port != 40000 ]] || fail '请先将网页访问端口从 40000 改为其他端口。'
                     echo '首次启用会安装 Cloudflare 客户端。验证失败将保持浏览器断网，需手动重试或关闭 WARP。'
                     echo 'Cloudflare 服务条款 https://www.cloudflare.com/application/terms/'
-                    confirm '同意条款并重建浏览器吗？当前标签页会清空。'
+                    confirm '同意条款并重建桌面吗？终端和临时会话将结束。'
                     warp=yes ;;
                 2)
                     [[ $warp == yes ]] || { echo 'WARP 已关闭。'; exit 0; }
-                    confirm '关闭 WARP 将改用 VPS 直连并清空当前标签页，继续吗？'
+                    confirm '关闭 WARP 将改用 VPS 直连并结束桌面和终端会话，继续吗？'
                     warp=no ;;
                 3) warp_status; exit 0 ;;
                 ''|0) exit 0 ;;
@@ -897,6 +1910,12 @@ restore_on_exit() {
         echo '变更失败，正在恢复原设置。' >&2
         local restored=yes
         cp -p "$stage/old"/{config,password} "$cfg/" || restored=no
+        if [[ -f $stage/old/access-path ]]; then cp -p "$stage/old/access-path" "$cfg/" || restored=no; fi
+        if [[ -f $stage/old/desktop.conf ]]; then
+            cp -p "$stage/old/desktop.conf" "$cfg/" || restored=no
+        else
+            rm -f "$cfg/desktop.conf" || restored=no
+        fi
         cp -p "$stage/old/"*.service "$units/" || restored=no
         if [[ -s $stage/old/cert.pem && -s $stage/old/key.pem ]]; then
             cp -p "$stage/old/"*.pem "$cfg/" || restored=no
@@ -908,7 +1927,7 @@ restore_on_exit() {
         fi
         if [[ $restored != yes ]]; then echo '恢复时发生错误，请检查 debian-chrome status。' >&2; fi
     fi
-    rm -f "$cfg/config.new" "$cfg/password.new"
+    rm -f "$cfg/config.new" "$cfg/password.new" "$cfg/access-path.new" "$cfg/desktop.conf.new"
     rm -rf -- "$stage"
     exit "$rc"
 }
@@ -916,7 +1935,7 @@ restore_on_exit() {
 apply_change() {
     local action=$1
     target=$service
-    if [[ $action == ua || $action == warp ]]; then target=$session; fi
+    case $action in ua|warp|telegram|storage) target=$session ;; esac
     running=no
     if systemctl is-active --quiet "$target" || systemctl is-active --quiet "$service"; then
         running=yes
@@ -930,14 +1949,17 @@ apply_change() {
     trap restore_on_exit EXIT
     mkdir "$stage/old"
     cp -p config password "$units"/debian-chrome{,-session}.service "$stage/old/"
+    if [[ -f access-path ]]; then cp -p access-path "$stage/old/"; fi
+    if [[ -f desktop.conf ]]; then cp -p desktop.conf "$stage/old/"; fi
     if [[ -s cert.pem && -s key.pem ]]; then cp -p cert.pem key.pem "$stage/old/"; fi
     rollback=yes
     if [[ $action == warp ]]; then systemctl stop "$session"; fi
-    if [[ $action == password || $action == reset-password ]]; then
-        save_password
-    else
-        save_config
-    fi
+    case $action in
+        password|reset-password) save_password ;;
+        path) save_access_path ;;
+        telegram|storage) save_desktop_config ;;
+        *) save_config ;;
+    esac
     if [[ $action == ssl ]]; then ensure_certificate; fi
     render_units
     systemctl daemon-reload
@@ -956,6 +1978,8 @@ apply_change() {
         systemctl restart "$target"
         if [[ $target == "$service" ]]; then
             python3 -I "$lib/check.py" "$scheme://127.0.0.1:$port/" --gateway
+        elif [[ -f $lib/terminal.service ]]; then
+            terminal_ready
         fi
         echo '设置已生效。'
     else
@@ -963,10 +1987,27 @@ apply_change() {
     fi
     rollback=no
     case "$action" in
-        port|ssl) show_endpoint ;;
+        port|ssl|path) show_endpoint ;;
         password|reset-password) show_info ;;
         ua|warp) printf '浏览器 UA  %s    WARP  %s\n' "$ua" "$warp" ;;
     esac
+}
+
+toggle_admin() {
+    [[ -f $lib/terminal.service ]] || fail '请先在菜单选择 10 完成桌面升级。'
+    if [[ -e $sudo_rule ]]; then
+        confirm '关闭免密 sudo su 并结束当前终端会话吗？'
+        set_terminal_admin no
+        systemctl try-restart debian-chrome-terminal.service
+        echo '已关闭终端免密 sudo su。'
+    else
+        echo '警告！能访问桌面的人都能取得这台 VPS 的完整 root 权限。'
+        echo '请使用独立强密码、HTTPS，并在防火墙中仅放行自己的 IP。'
+        if [[ $tls == no ]]; then echo '危险！当前使用 HTTP，密码及终端内容将以明文传输。'; fi
+        confirm '确定允许桌面终端免密执行 sudo su 吗？'
+        set_terminal_admin yes
+        echo '已开启。在桌面的终端中执行 sudo su 即可。'
+    fi
 }
 
 update() {
@@ -982,11 +2023,24 @@ update() {
 
 uninstall() {
     if [[ ${1:-} != --yes ]]; then
-        read -rp '将永久删除服务、会话、配置、密码和证书。输入 uninstall 确认，回车取消：' reply
+        read -rp '永久删除桌面、浏览器和 Telegram 资料、配置、密码及证书。输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
     fi
     systemctl disable --now "$service"
     systemctl stop "$session"
+    if [[ -f $lib/terminal.service ]]; then
+        set_terminal_admin no
+        systemctl stop debian-chrome-terminal.service
+        rm -f /etc/systemd/system/debian-chrome-terminal.service
+        userdel dchrome-term
+        rm -rf /var/lib/debian-chrome-browser
+    fi
+    if [[ -f $lib/telegram.service ]]; then
+        systemctl stop debian-chrome-telegram.service
+        rm -f /etc/systemd/system/debian-chrome-telegram.service
+        userdel dchrome-tg
+        rm -rf /var/lib/debian-chrome-telegram
+    fi
     bash "$lib/warp.sh" stop
     nft destroy table inet debian_chrome
     rm -f /etc/systemd/system/debian-chrome{,-session}.service
@@ -1003,20 +2057,28 @@ case ${1:-menu} in
     menu) menu; exit 0 ;;
     update) update; exit 0 ;;
     info|logs|status|warp-status) ;;
-    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall)
+    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path)
         exec 9>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
-    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall]'; exit 0 ;;
+    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path]'; exit 0 ;;
 esac
+
+if [[ ! -f $lib/telegram.service || ! -f $cfg/access-path ]]; then
+    case $1 in
+        info|logs|status|warp-status|start|stop|restart|uninstall) ;;
+        *) fail '请先选择 10 完成桌面升级，原有设置将保留。' ;;
+    esac
+fi
 
 load_config
 case "$1" in
     info) show_info ;;
+    admin) toggle_admin ;;
     warp-status) warp_status ;;
-    status) systemctl --no-pager --full status "$service" "$session" ;;
+    status) systemctl --no-pager --full status "$service" "$session" debian-chrome-terminal ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
     logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    ua|port|ssl|password|reset-password|warp) select_change "$1"; apply_change "$1" ;;
+    ua|port|ssl|password|reset-password|warp|telegram|storage|path) select_change "$1"; apply_change "$1" ;;
     uninstall) uninstall "${2:-}" ;;
 esac
 DCHROME_MANAGE_SH
@@ -1024,6 +2086,100 @@ DCHROME_MANAGE_SH
 #!/bin/bash
 # Shared by installation and the local management command.
 declare -g defaults old_port ua port tls host warp cfg stage lib units
+sudo_rule=/etc/sudoers.d/debian-chrome-terminal
+declare -g chrome_persist telegram telegram_persist
+declare -g access_path
+
+valid_access_path() {
+    local LC_ALL=C
+    [[ $1 =~ ^[A-Za-z0-9_-]{1,96}$ ]]
+}
+
+normalize_path() {
+    local value=${1#/}
+    value=${value%/}
+    if [[ -z $1 || $1 == random ]]; then
+        access_path=$(openssl rand -hex 16) || return 1
+    elif valid_access_path "$value"; then
+        access_path=$value
+    else
+        return 1
+    fi
+}
+
+save_access_path() {
+    valid_access_path "$access_path" || fail '访问目录无效。'
+    printf '%s\n' "$access_path" > "$cfg/access-path.new"
+    chmod 600 "$cfg/access-path.new"
+    mv -f "$cfg/access-path.new" "$cfg/access-path"
+}
+
+load_desktop_config() {
+    # Existing installations predate this file and used incognito Chromium.
+    CHROME_PERSIST=private TELEGRAM=no TELEGRAM_PERSIST=yes
+    if [[ -f $cfg/desktop.conf ]]; then
+        # shellcheck source=/dev/null
+        source "$cfg/desktop.conf"
+    fi
+    chrome_persist=$CHROME_PERSIST telegram=$TELEGRAM telegram_persist=$TELEGRAM_PERSIST
+}
+
+save_desktop_config() {
+    printf 'CHROME_PERSIST=%s\nTELEGRAM=%s\nTELEGRAM_PERSIST=%s\n' \
+        "$chrome_persist" "$telegram" "$telegram_persist" > "$cfg/desktop.conf.new"
+    chmod 600 "$cfg/desktop.conf.new"
+    mv -f "$cfg/desktop.conf.new" "$cfg/desktop.conf"
+}
+
+install_telegram() {
+    if [[ -x /usr/bin/telegram-desktop ]]; then return; fi
+    local repo=/etc/apt/sources.list.d/debian-chrome-backports.sources
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 update
+    if ! apt-cache show telegram-desktop &>/dev/null; then
+        [[ ! -e $repo && ! -L $repo ]] || fail '当前软件源没有可用的 telegram-desktop。'
+        printf '%s\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' \
+            'Suites: trixie-backports' 'Components: main' \
+            'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > "$repo"
+        chmod 644 "$repo"
+        apt-get -o Acquire::Retries=3 update
+    fi
+    apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install \
+        --no-install-recommends --no-remove -y telegram-desktop
+}
+
+terminal_ready() {
+    local i
+    for ((i=0; i<80; i++)); do
+        if [[ -p /run/debian-chrome-terminal/open && -S /run/debian-chrome/clear.sock &&
+              -S /run/debian-chrome-telegram/clear.sock ]] &&
+            systemctl is-active -q debian-chrome-terminal; then
+            if [[ ${telegram:-no} != yes || -p /run/debian-chrome-telegram/open ]]; then return 0; fi
+        fi
+        sleep 0.25
+    done
+    echo '终端或 Telegram 服务未就绪。' >&2
+    return 1
+}
+
+set_terminal_admin() {
+    local file
+    if [[ $1 == no ]]; then
+        rm -f "$sudo_rule"
+        return
+    fi
+    [[ -f $lib/terminal.service && -f $units/debian-chrome-terminal.service &&
+       $(id -gn dchrome-term) == dchrome-term && $(id -u dchrome-term) != 0 ]] ||
+        fail '请先完整更新桌面。'
+    file=$(mktemp /etc/sudoers.d/.debian-chrome.XXXXXXXX)
+    printf '%s\n' 'dchrome-term ALL=(root) NOPASSWD: /usr/bin/su ""' > "$file"
+    chmod 0440 "$file"
+    if ! visudo -cqf "$file"; then
+        rm -f "$file"
+        fail 'sudo 授权规则检查失败。'
+    fi
+    mv -fT "$file" "$sudo_rule"
+}
 
 choose_password() {
     if [[ $defaults == yes ]]; then return; fi
@@ -1120,20 +2276,24 @@ render_units() {
     fi
     if [[ $warp == yes ]]; then
         sed -i '/^# WARP_UNIT/c\After=warp-svc.service\nWants=warp-svc.service
-            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket\nExecStartPre=/bin/bash /usr/local/lib/debian-chrome/warp.sh verify' "$stage/session.service"
+            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket' "$stage/session.service"
     fi
     install -m 644 "$stage/session.service" "$units/debian-chrome-session.service"
     install -m 644 "$stage/gateway.service" "$units/debian-chrome.service"
+    if [[ -f $lib/terminal.service ]]; then
+        install -m 644 "$lib/terminal.service" "$units/debian-chrome-terminal.service"
+        install -m 644 "$lib/telegram.service" "$units/debian-chrome-telegram.service"
+    fi
 }
 DCHROME_SETTINGS_SH
     cat > "$stage/session.service" <<'DCHROME_SESSION_SERVICE'
 [Unit]
-Description=Debian Chrome private display and browser
+Description=Debian Chrome private desktop
 After=network-online.target nftables.service
-Wants=network-online.target
+Wants=network-online.target debian-chrome-terminal.service debian-chrome-telegram.service
 # WARP_UNIT
-StartLimitIntervalSec=90
-StartLimitBurst=8
+StartLimitIntervalSec=30
+StartLimitBurst=10
 
 [Service]
 Type=notify
@@ -1144,10 +2304,13 @@ User=dchrome
 Group=dchrome
 UMask=0077
 EnvironmentFile=/etc/debian-chrome/config
+EnvironmentFile=-/etc/debian-chrome/desktop.conf
 Environment=LANG=C.UTF-8
 Environment=LANGUAGE=zh_CN:zh
 RuntimeDirectory=debian-chrome
 RuntimeDirectoryMode=0750
+StateDirectory=debian-chrome-browser
+StateDirectoryMode=0700
 ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
 # WARP_CHECK
 ExecStart=/bin/bash /usr/local/lib/debian-chrome/session.sh
@@ -1184,6 +2347,7 @@ Group=dchrome-web
 SupplementaryGroups=dchrome
 EnvironmentFile=/etc/debian-chrome/config
 LoadCredential=password:/etc/debian-chrome/password
+LoadCredential=access-path:/etc/debian-chrome/access-path
 # TLS_CREDENTIALS
 # PRIVILEGED_PORT
 ExecStart=/usr/bin/python3 -I /usr/local/lib/debian-chrome/gateway.py
@@ -1316,19 +2480,19 @@ DCHROME_WARP_SH
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-  <title>远程浏览器 · Debian 13</title>
+  <title>远程桌面 · Debian 13</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/client.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./client.js"></script>
 </head>
 <body>
-  <main id="screen" aria-label="远程 Chromium"></main>
+  <main id="screen" aria-label="远程桌面"></main>
 
   <section id="connection" role="status">
     <span id="spinner" aria-hidden="true"></span>
-    <h1 id="message">正在连接远程浏览器</h1>
+    <h1 id="message">正在连接远程桌面</h1>
     <p id="hint"></p>
-    <a href="/" class="primary" id="retry" hidden>立即重连</a>
+    <a href="./" class="primary" id="retry" hidden>立即重连</a>
     <noscript>请启用 JavaScript 后刷新页面。</noscript>
   </section>
 
@@ -1337,9 +2501,21 @@ DCHROME_WARP_SH
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
     </button>
     <div id="menu" hidden>
+      <button id="desktop">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+        显示桌面
+      </button>
+      <button id="switch-window">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="8" width="15" height="12" rx="2"/><path d="M7 8V6a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3"/></svg>
+        切换窗口
+      </button>
       <button id="address">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M7 9v6"/></svg>
-        选中地址栏
+        浏览器地址栏
+      </button>
+      <button id="ime" title="Ctrl + 空格">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="11" rx="1"/><path d="M12 2v20"/></svg>
+        中英文切换
       </button>
       <button id="paste">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>
@@ -1357,16 +2533,33 @@ DCHROME_WARP_SH
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
         <span>全屏</span>
       </button>
-      <a href="/">
+      <a href="./">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6m-6 0a8 8 0 1 1 2 7"/></svg>
         重新连接
       </a>
+      <hr>
+      <button data-clear="telegram" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10 22 3l-4 18-7-6-4 3v-5zm5 3 10-6-6 8"/></svg>
+        清空 Telegram 资料
+      </button>
+      <button data-clear="browser" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+        清空 Chrome 资料
+      </button>
+      <button data-clear="all" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
+        清空所有资料
+      </button>
+      <button data-clear="restart" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M7 5a9 9 0 1 0 10 0"/></svg>
+        重启并清空所有会话
+      </button>
     </div>
   </aside>
 
   <dialog id="editor" aria-labelledby="editor-title">
     <h1 id="editor-title">输入文字</h1>
-    <p>文字将粘贴到远程浏览器当前选中的输入框。</p>
+    <p>文字将粘贴到远程桌面当前选中的输入框。</p>
     <textarea id="text" aria-label="要粘贴的文字" autofocus autocomplete="off" autocapitalize="off"
               spellcheck="false" maxlength="16384" placeholder="在这里输入或粘贴文字"></textarea>
     <footer>
@@ -1381,6 +2574,22 @@ DCHROME_WARP_SH
     <textarea id="selected" aria-label="远程选中的文字" readonly spellcheck="false"></textarea>
     <footer><button id="done" class="primary">完成</button></footer>
   </dialog>
+  <dialog id="clear-dialog" aria-labelledby="clear-title" aria-describedby="clear-details clear-result">
+    <h1 id="clear-title"></h1>
+    <div id="clear-details">
+      <p><span id="clear-action"></span><strong>清空后无法恢复。</strong></p>
+      <ul>
+        <li id="browser-data">Chrome（Chromium）的下载、书签、历史记录和登录信息等</li>
+        <li id="telegram-data">Telegram 的本地登录信息和缓存等</li>
+      </ul>
+      <p id="clear-preserved"></p>
+    </div>
+    <p id="clear-result" role="status"></p>
+    <footer>
+      <button id="clear-cancel" autofocus>取消</button>
+      <button id="clear-confirm">确认清空</button>
+    </footer>
+  </dialog>
   <div id="notice" role="status" hidden></div>
 </body>
 </html>
@@ -1393,6 +2602,7 @@ DCHROME_WEB_INDEX_HTML
   background: #10151e;
   --surface: #1b2230;
   --accent: #91e7d6;
+  --danger: #ff9c9c;
   --border: 1px solid #ffffff26;
 }
 * { box-sizing: border-box; }
@@ -1446,6 +2656,7 @@ button:disabled { cursor: default; opacity: .45; }
 svg {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -1480,18 +2691,37 @@ svg {
   border: var(--border);
   border-radius: 14px;
   box-shadow: 0 8px 32px #0004;
+  max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow: auto;
+  overscroll-behavior: contain;
 }
-#menu { padding: 6px; }
-#menu > * { display: flex; width: 100%; justify-content: flex-start; }
+#menu { padding: 6px; max-width: calc(100vw - 50px); }
+#menu > :is(button, a) { display: flex; width: 100%; justify-content: flex-start; }
 #menu svg { color: var(--accent); }
+#menu hr { border: 0; border-top: var(--border); margin: 6px 10px; }
+#menu :is([data-clear="all"], [data-clear="restart"]), #clear-dialog strong { color: var(--danger); }
+#menu :is([data-clear="all"], [data-clear="restart"]) svg { color: inherit; }
 @media (pointer: coarse) {
   #toggle { width: 32px; height: 56px; }
-  #menu > * { min-height: 46px; }
+  #menu > :is(button, a), dialog button { min-height: 46px; }
 }
 dialog { width: min(416px, 94vw); padding: 22px; }
 dialog::backdrop { background: #080f1c80; }
+#clear-dialog[open] { display: flex; flex-direction: column; }
+#clear-details { overflow: auto; overscroll-behavior: contain; }
+#clear-details p { margin: 8px 0; }
+#clear-details ul { margin: 12px 0; padding-left: 20px; }
+#clear-details li + li { margin-top: 6px; }
+#clear-confirm { color: #371014; background: var(--danger); font-weight: 600; }
+#clear-confirm:enabled:hover { background: #ffb1b1; }
+#clear-result { margin-top: 12px; }
+@media (max-width: 420px), (max-height: 460px) {
+  #clear-dialog { padding: 16px; }
+  #clear-details { line-height: 1.4; }
+  #clear-details ul { margin: 8px 0; }
+  #clear-dialog footer { margin-top: 10px; flex-wrap: wrap; }
+}
 textarea {
   display: block;
   width: 100%;
@@ -1522,8 +2752,8 @@ footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 }
 DCHROME_WEB_STYLE_CSS
     cat > "$stage/web/client.js" <<'DCHROME_WEB_CLIENT_JS'
-import RFB from '/core/rfb.js';
-import Key from '/core/input/keysym.js';
+import RFB from './core/rfb.js';
+import Key from './core/input/keysym.js';
 
 const byId = id => document.getElementById(id);
 const tools = byId('tools');
@@ -1536,7 +2766,11 @@ const fullscreen = byId('fullscreen');
 const screen = byId('screen');
 const selection = byId('selection');
 const selected = byId('selected');
-const url = new URL('/ws', location.href);
+const clearDialog = byId('clear-dialog');
+const clearCancel = byId('clear-cancel');
+const clearConfirm = byId('clear-confirm');
+const clearResult = byId('clear-result');
+const url = new URL('./ws', location.href);
 url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
 let remote;
@@ -1545,30 +2779,35 @@ let pendingCopy;
 let noticeTimer;
 
 function connect() {
-  byId('message').textContent = '正在连接远程浏览器';
+  byId('message').textContent = '正在连接远程桌面';
   byId('spinner').hidden = false;
   byId('hint').textContent = '';
+  byId('retry').hidden = true;
   try {
     remote = new RFB(screen, url.href);
   } catch {
     disconnected();
     return;
   }
-  remote.scaleViewport = true;
-  remote.resizeSession = true;
-  remote.background = '#10151e';
-  remote.addEventListener('clipboard', event => pendingCopy?.(event.detail.text));
-  const timeout = setTimeout(() => remote.disconnect(), 20000);
-  remote.addEventListener('connect', () => {
+  const session = remote;
+  session.scaleViewport = true;
+  session.resizeSession = true;
+  session.background = '#10151e';
+  session.addEventListener('clipboard', event => {
+    if (session === remote) pendingCopy?.(event.detail.text);
+  });
+  const timeout = setTimeout(() => session.disconnect(), 20000);
+  session.addEventListener('connect', () => {
     clearTimeout(timeout);
+    if (remote !== session) return;
     failures = 0;
     byId('connection').hidden = true;
     tools.hidden = false;
     remote.focus();
   });
-  remote.addEventListener('disconnect', () => {
+  session.addEventListener('disconnect', () => {
     clearTimeout(timeout);
-    disconnected();
+    if (remote === session) disconnected();
   });
 }
 
@@ -1577,15 +2816,17 @@ function disconnected() {
   pendingCopy?.(null);
   selection.close();
   editor.close();
+  if (!clearConfirm.disabled) clearDialog.close();
   setMenu(false);
   tools.hidden = true;
   byId('connection').hidden = false;
   byId('spinner').hidden = true;
-  byId('message').textContent = '远程连接已断开';
+  byId('message').textContent = '远程桌面连接已断开';
   byId('retry').hidden = false;
-  const delay = [2, 4, 8, 16][failures++];
-  if (delay) {
-    byId('hint').textContent = `${delay} 秒后自动重连`;
+  const delay = [1, 2, 3, 5, 8][Math.min(failures++, 4)];
+  // A fresh desktop with WARP checks can take up to 210 seconds to start.
+  if (failures <= 32) {
+    byId('hint').textContent = `正在等待远程桌面就绪，${delay} 秒后自动重连`;
     setTimeout(connect, delay * 1000);
   } else {
     byId('hint').textContent = '请检查网络和服务器状态后重试。';
@@ -1604,10 +2845,14 @@ tools.addEventListener('keydown', event => {
   if (event.key === 'Escape') setMenu(false);
 });
 
-function ctrl(key, code) {
-  remote.sendKey(Key.XK_Control_L, 'ControlLeft', true);
+function shortcut(modifier, modifierCode, key, code) {
+  remote.sendKey(modifier, modifierCode, true);
   remote.sendKey(key, code);
-  remote.sendKey(Key.XK_Control_L, 'ControlLeft', false);
+  remote.sendKey(modifier, modifierCode, false);
+}
+
+function ctrl(key, code) {
+  shortcut(Key.XK_Control_L, 'ControlLeft', key, code);
 }
 
 function notify(message) {
@@ -1705,6 +2950,14 @@ selection.onclose = () => {
   remote?.focus();
 };
 
+byId('desktop').onclick = () => {
+  setMenu(false);
+  shortcut(Key.XK_Super_L, 'MetaLeft', Key.XK_d, 'KeyD');
+};
+byId('switch-window').onclick = () => {
+  setMenu(false);
+  shortcut(Key.XK_Alt_L, 'AltLeft', Key.XK_Tab, 'Tab');
+};
 byId('address').onclick = () => {
   setMenu(false);
   ctrl(Key.XK_l, 'KeyL');
@@ -1713,6 +2966,10 @@ byId('address').onclick = () => {
 byId('enter').onclick = () => {
   setMenu(false);
   remote.sendKey(Key.XK_Return, 'Enter');
+};
+byId('ime').onclick = () => {
+  setMenu(false);
+  ctrl(Key.XK_space, 'Space');
 };
 byId('paste').onclick = () => {
   setMenu(false);
@@ -1728,6 +2985,81 @@ text.oninput = () => { send.disabled = !text.value; };
 send.onclick = () => {
   paste(text.value);
   editor.close();
+};
+
+for (const button of menu.querySelectorAll('[data-clear]')) {
+  button.onclick = () => {
+    setMenu(false);
+    pendingCopy?.(null);
+    const scope = button.dataset.clear;
+    const restart = scope === 'restart';
+    clearDialog.dataset.scope = scope;
+    byId('clear-title').textContent = button.textContent.trim() + '？';
+    byId('clear-action').textContent = restart
+      ? '将断开所有桌面连接，结束全部终端会话，关闭运行中的桌面应用，并清空以下应用在这台 VPS 上的持久和临时资料。'
+      : '将关闭以下应用，删除它们在这台 VPS 上的持久资料和临时资料。';
+    byId('clear-preserved').textContent = restart
+      ? 'VPS 本身不会重启。页面将自动重连新桌面。Telegram 云端消息、VPS 上的其他文件、桌面密码和配置会保留。'
+      : '保留 Telegram 云端消息、VPS 上的其他文件、终端、桌面密码和配置。';
+    byId('browser-data').hidden = scope === 'telegram';
+    byId('telegram-data').hidden = scope === 'browser';
+    byId('clear-details').hidden = false;
+    clearResult.textContent = '';
+    clearCancel.textContent = '取消';
+    clearConfirm.textContent = restart ? '确认清空并重启' : '确认清空';
+    clearConfirm.hidden = false;
+    clearConfirm.disabled = false;
+    clearDialog.showModal();
+    byId('clear-details').scrollTop = 0;
+  };
+}
+
+clearCancel.onclick = () => clearDialog.close();
+clearDialog.onclose = () => remote?.focus();
+clearDialog.oncancel = event => {
+  // Closing the dialog cannot cancel a deletion already sent to the server.
+  if (clearCancel.disabled) event.preventDefault();
+};
+clearConfirm.onclick = async () => {
+  if (!clearDialog.open || clearConfirm.disabled || !remote) return;
+  const scope = clearDialog.dataset.scope;
+  clearCancel.disabled = clearConfirm.disabled = true;
+  clearResult.textContent = '正在清空资料…';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  let status;
+  try {
+    const response = await fetch('./clear', {
+      method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      referrerPolicy: 'origin',
+      headers: {'Content-Type': 'application/json', 'X-Debian-Chrome': 'clear'},
+      body: JSON.stringify({scope}),
+      signal: controller.signal,
+    });
+    status = response.status;
+  } catch {
+    // A lost response leaves the outcome unknown. Never retry automatically.
+  } finally {
+    clearTimeout(timeout);
+  }
+  byId('clear-title').textContent = byId('clear-title').textContent.slice(0, -1);
+  byId('clear-details').hidden = true;
+  if (status === 204) {
+    clearResult.textContent = scope === 'restart'
+      ? '已清空两款应用的本地资料。页面会自动重连新桌面。'
+      : '已清空所选应用在这台 VPS 上的资料。';
+  } else if (status === 409) {
+    clearResult.textContent = '服务正忙，请稍后再试。';
+  } else {
+    clearResult.textContent = '无法确认清理是否完成。请检查连接和应用资料后再试。';
+  }
+  clearConfirm.hidden = true;
+  clearCancel.disabled = false;
+  clearCancel.textContent = '关闭';
+  clearCancel.focus();
 };
 
 fullscreen.hidden = !document.fullscreenEnabled;
@@ -1749,13 +3081,14 @@ DCHROME_WEB_CLIENT_JS
 }
 
 install_manager() {
-    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.sh,session.service,gateway.service,warp.sh} "$lib/"
+    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
     install -m 755 "$stage/manage.sh" "$bin"
 }
 
 install_files() {
-    install -d -m 755 "$lib" "$lib/web"
-    install -m 644 "$stage"/{gateway.py,guard.py} "$lib/"
+    install -d -m 755 "$lib" "$lib/web" "$lib/extension"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
 }
@@ -1789,8 +3122,10 @@ main() {
             update_installation
             return
         fi
-        install_manager
-        echo '管理菜单已更新。原设置和浏览会话均已保留。请运行 debian-chrome。'
+        # The old gateway cannot use the new credential until a full update.
+        install -m 644 "$stage"/{settings.sh,fetch.py} "$lib/"
+        install -m 755 "$stage/manage.sh" "$bin"
+        echo '菜单已更新。请运行 debian-chrome 并选择 10 完成桌面升级。'
         return
     fi
     if [[ -f $cfg/managed ]]; then
@@ -1806,9 +3141,14 @@ main() {
             fi
         done
     fi
+    check_terminal_account
     choose_settings
+    choose_access_path
     choose_password
+    choose_applications
+    choose_terminal_admin
     install_packages
+    if [[ $telegram == yes ]]; then install_telegram; fi
     valid_port "$port" || fail "端口 $port 已被占用"
     if [[ ! -f $cfg/managed ]] && nft list table inet debian_chrome &>/dev/null; then
         fail '发现同名 nftables 表 inet debian_chrome，请先检查。'
@@ -1823,14 +3163,23 @@ main() {
     WARP="$warp" python3 -I "$stage/guard.py" check ||
         fail '无法启用浏览器的 nftables 出站隔离，请检查 VPS 内核与网络权限。'
     [[ -r /usr/share/novnc/core/rfb.js ]] || fail '缺少 noVNC 客户端文件'
+    # Do not leave a conflicting account behind if provisioning stops midway.
+    trap 'if [[ -e $stage/new-terminal && ! -f $units/debian-chrome-terminal.service ]]; then userdel dchrome-term || :; fi
+          if [[ -e $stage/new-telegram && ! -f $units/debian-chrome-telegram.service ]]; then userdel dchrome-tg || :; fi
+          rm -rf -- "$stage"' EXIT
+    if ! id dchrome-term &>/dev/null; then create_terminal_account; touch "$stage/new-terminal"; fi
+    if ! id dchrome-tg &>/dev/null; then create_telegram_account; touch "$stage/new-telegram"; fi
     if [[ -f $units/debian-chrome.service ]]; then
         systemctl stop debian-chrome.service debian-chrome-session.service
     fi
     save_config
+    save_access_path
+    save_desktop_config
     save_password
     ensure_certificate
     install_files
     render_units
+    set_terminal_admin "$terminal_admin"
     systemctl daemon-reload
     if [[ $warp == yes ]]; then
         bash "$lib/warp.sh" setup || fail '未能启用 WARP，安装已中止。请排查后重新运行。'
@@ -1841,7 +3190,7 @@ main() {
     systemctl enable --now debian-chrome.service
     local scheme=http
     if [[ $tls == yes ]]; then scheme=https; fi
-    if ! systemctl is-active -q debian-chrome-session ||
+    if ! systemctl is-active -q debian-chrome-session || ! terminal_ready ||
         ! python3 -I "$stage/check.py" "$scheme://127.0.0.1:$port/"; then
         "$bin" logs
         fail '服务启动检查失败。请查看上方日志。'

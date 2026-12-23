@@ -12,6 +12,15 @@ units=$stage/units
 mkdir "$cfg" "$units"
 gateway=$units/debian-chrome.service
 session=$units/debian-chrome-session.service
+load_desktop_config
+[[ $chrome_persist == private && $telegram == no ]]
+chrome_persist=yes telegram=yes telegram_persist=no
+save_desktop_config
+load_desktop_config
+[[ $chrome_persist == yes && $telegram == yes && $telegram_persist == no ]]
+normalize_path My_Test_1
+save_access_path
+[[ $(<"$cfg/access-path") == My_Test_1 && $(stat -c %a "$cfg/access-path") == 600 ]]
 
 ua=windows port=443 tls=yes warp=yes host=127.0.0.1
 access_password="测试! $(openssl rand -hex 8)"
@@ -24,8 +33,10 @@ openssl x509 -in "$cfg/cert.pem" -noout -checkip "$host"
 certificate=$(sha256sum "$cfg/cert.pem")
 grep -q '^AmbientCapabilities=CAP_NET_BIND_SERVICE' "$gateway"
 grep -q '^LoadCredential=key:' "$gateway"
+grep -q '^LoadCredential=access-path:' "$gateway"
 grep -q '^IPAddressDeny=any' "$session"
-grep -q 'warp.sh verify' "$session"
+grep -q 'warp.sh verify' "$lib/browser.sh"
+grep -q '^User=dchrome-term' "$units/debian-chrome-terminal.service"
 grep -q '^WARP=yes$' "$cfg/config"
 
 ua=macos port=12345 tls=no warp=no

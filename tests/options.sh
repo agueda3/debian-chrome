@@ -6,9 +6,45 @@ source src/installer.sh
 source src/settings.sh
 defaults=yes
 
+choose_terminal_admin
+[[ $terminal_admin == no ]]
+choose_access_path
+[[ $access_path =~ ^[a-f0-9]{32}$ ]]
+parse_args --path /Team_A-9/
+choose_access_path
+[[ $access_path == Team_A-9 ]]
+for value in / . .. //a a/b /a// 'a b' '%2e' '#a' 'a?' 'a;b' "$(printf '%097d' 1)"; do
+    if normalize_path "$value"; then exit 1; fi
+done
+choose_applications
+[[ $chrome_persist == yes && $telegram == no ]]
+parse_args --chrome-persist no --telegram yes --telegram-persist no
+choose_applications
+[[ $chrome_persist == no && $telegram == yes && $telegram_persist == no ]]
 choose_settings
-[[ $ua == windows && $tls == yes && $warp == no ]]
+[[ $ua == native && $tls == yes && $warp == no ]]
 (( port >= 12000 && port <= 59999 ))
+
+# A blank answer at the interactive prompt has the same default as --defaults.
+prompt() { [[ $1 == *'[4]'* ]]; reply=''; }
+defaults=no ua=''
+choose_settings
+[[ $ua == native ]]
+defaults=yes
+for answer in '' n yes; do
+    defaults=no
+    prompt() { reply=$answer; }
+    choose_terminal_admin
+    if [[ $answer == yes ]]; then [[ $terminal_admin == yes ]]
+    else [[ $terminal_admin == no ]]; fi
+done
+defaults=yes
+parse_args --ua 1
+choose_settings
+[[ $ua == windows ]]
+parse_args --ua windows
+choose_settings
+[[ $ua == windows ]]
 
 parse_args --ua macOS --port random --ssl N --host 192.0.2.10
 choose_settings

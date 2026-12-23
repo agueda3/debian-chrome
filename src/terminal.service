@@ -1,0 +1,22 @@
+[Unit]
+Description=Debian Chrome local terminal
+PartOf=debian-chrome-session.service
+BindsTo=debian-chrome-session.service
+After=debian-chrome-session.service
+
+[Service]
+Type=exec
+User=dchrome-term
+Group=dchrome
+RuntimeDirectory=debian-chrome-terminal
+RuntimeDirectoryMode=0750
+WorkingDirectory=/run/debian-chrome-terminal
+Environment=HOME=/run/debian-chrome-terminal SHELL=/bin/bash LANG=C.UTF-8
+UMask=0077
+ExecStart=/bin/bash /usr/local/lib/debian-chrome/terminal.sh
+Restart=on-failure
+RestartSec=2
+# Hang up interactive shells and reap the whole session, including sudo children.
+KillMode=control-group
+SendSIGHUP=yes
+TimeoutStopSec=5

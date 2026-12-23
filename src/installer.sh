@@ -13,6 +13,12 @@ bin=/usr/local/sbin/debian-chrome
 units=/etc/systemd/system
 ua='' port='' tls='' host='' stage=''
 warp='' warp_terms=no
+terminal_admin=no
+chrome_persist='' telegram='' telegram_persist=''
+access_path=''
+desktop_packages=(desktop-base python3-gi gir1.2-gtk-3.0 librsvg2-common gnome-icon-theme
+                  fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-qt5
+                  tint2 xterm xdotool sudo fonts-dejavu-mono)
 unset access_password
 access_password=''
 defaults=no
@@ -22,13 +28,17 @@ fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
 usage() {
     cat <<'USAGE'
-Debian 13 远程 Chromium
+Debian 13 虚拟桌面
   sudo bash install.sh
   sudo bash install.sh --update         更新现有安装，保留配置、密码及证书
   sudo bash install.sh --update-menu    更新管理菜单及必要脚本，不重启服务
   sudo bash install.sh --defaults [--ua windows|macos|linux|native] [--port random|1-65535]
                        [--ssl yes|no] [--warp yes|no] [--host 公网IP]
-未指定的选项将交互询问。--defaults 使用 Windows、随机端口、HTTPS，关闭 WARP。
+                       [--chrome-persist yes|no] [--telegram yes|no] [--telegram-persist yes|no]
+                       [--path random|自定义目录]
+未指定的选项将交互询问。--defaults 使用原生 Chromium、随机端口、HTTPS，关闭 WARP。
+终端默认使用普通账号。安装时可选免密 sudo su，也可稍后在管理菜单 12 开启。
+新安装默认保留 Chromium 资料，不安装 Telegram。选择安装 Telegram 后默认保留登录。
 非交互启用 WARP 需要 --warp yes --accept-warp-terms，表示同意
 https://www.cloudflare.com/application/terms/
 全新安装或重装会设置新密码。交互时留空或使用 --defaults 将自动生成随机密码。
@@ -41,7 +51,7 @@ parse_args() {
         case "$1" in
             --defaults) defaults=yes ;;
             --accept-warp-terms) warp_terms=yes ;;
-            --ua|--port|--ssl|--host|--warp)
+            --ua|--port|--ssl|--host|--warp|--chrome-persist|--telegram|--telegram-persist|--path)
                 [[ -n ${2:-} ]] || fail "$1 需要一个值"
                 case "$1" in
                     --ua) ua=$2 ;;
@@ -49,6 +59,10 @@ parse_args() {
                     --ssl) tls=$2 ;;
                     --warp) warp=$2 ;;
                     --host) host=$2 ;;
+                    --path) access_path=$2 ;;
+                    --chrome-persist) chrome_persist=$2 ;;
+                    --telegram) telegram=$2 ;;
+                    --telegram-persist) telegram_persist=$2 ;;
                 esac
                 shift ;;
             -h|--help) usage; exit 0 ;;
@@ -69,14 +83,14 @@ choose_settings() {
     if [[ -z $ua && $defaults == no ]]; then manual=yes; fi
     while :; do
         if [[ $manual == yes ]]; then
-            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [1]：'
+            prompt $'\n1) Windows    2) macOS    3) Linux    4) 原生 Chromium（不覆盖 UA）\n请选择 Chrome UA [4]：'
             ua=$reply
         fi
         case ${ua,,} in
-            ''|1|windows) ua=windows; break ;;
+            1|windows) ua=windows; break ;;
             2|macos) ua=macos; break ;;
             3|linux) ua=linux; break ;;
-            4|native) ua=native; break ;;
+            ''|4|native) ua=native; break ;;
             *) [[ $manual == yes ]] || fail '无效的 UA'
                echo '请输入 1 到 4。' ;;
         esac
@@ -135,7 +149,60 @@ choose_settings() {
             [[ $port != 40000 ]] || fail '端口 40000 已预留给 WARP，请选择其他外部端口。' ;;
         *) fail '无效的 --warp 值' ;;
     esac
-    printf '将安装 Chromium，UA 为 %s，端口 %s，HTTPS %s，WARP %s。\n' "$ua" "$port" "$tls" "$warp"
+    printf '将安装虚拟桌面，UA 为 %s，端口 %s，HTTPS %s，WARP %s。\n' "$ua" "$port" "$tls" "$warp"
+}
+
+choose_access_path() {
+    local reply
+    if [[ $defaults == yes || -n $access_path ]]; then
+        normalize_path "$access_path" || fail '访问目录只允许 1–96 个英文字母、数字、下划线或短横线。'
+        return
+    fi
+    while :; do
+        prompt '桌面访问目录 [回车生成随机目录]：'
+        if normalize_path "$reply"; then return; fi
+        echo '仅支持 1–96 个英文字母、数字、下划线或短横线。'
+    done
+}
+
+choose_app_option() {
+    local value=$1 default=$2 question=$3 reply
+    if [[ -z $value && $defaults == no ]]; then
+        prompt "$question"
+        value=$reply
+    fi
+    case ${value,,} in
+        y|yes) printf yes ;;
+        n|no) printf no ;;
+        '') printf '%s' "$default" ;;
+        *) fail '应用选项仅接受 yes 或 no。' ;;
+    esac
+}
+
+choose_applications() {
+    chrome_persist=$(choose_app_option "$chrome_persist" yes '在 VPS 保留 Chromium 登录、书签、历史和下载？选 n 使用临时资料 [Y/n]：')
+    telegram=$(choose_app_option "$telegram" no '安装 Telegram Desktop？[y/N]：')
+    if [[ $telegram == yes ]]; then
+        telegram_persist=$(choose_app_option "$telegram_persist" yes '在 VPS 保留 Telegram 登录和缓存？[Y/n]：')
+    else
+        telegram_persist=yes
+    fi
+}
+
+choose_terminal_admin() {
+    local reply
+    terminal_admin=no
+    if [[ $defaults == yes ]]; then return; fi
+    echo '终端可以直接操作本机 VPS。授权免密 sudo su 后，所有能访问桌面的人均可取得 root。'
+    echo '请只向自己的 IP 开放 HTTPS，并使用独立强密码。'
+    while :; do
+        prompt '允许终端免密执行 sudo su？[y/N]：'
+        case ${reply,,} in
+            ''|n|no) return ;;
+            y|yes) terminal_admin=yes; return ;;
+            *) echo '请输入 y 或 n。' ;;
+        esac
+    done
 }
 
 install_packages() {
@@ -147,7 +214,53 @@ install_packages() {
         ca-certificates chromium chromium-l10n chromium-sandbox dbus-daemon \
         fonts-liberation fonts-noto-cjk fonts-noto-color-emoji iproute2 nftables \
         novnc openbox openssl python3 python3-aiohttp tigervnc-standalone-server \
-        util-linux x11-utils xauth "${extra[@]}"
+        util-linux x11-utils xauth "${desktop_packages[@]}" "${extra[@]}"
+}
+
+install_desktop_dependencies() {
+    local name missing=()
+    for name in "${desktop_packages[@]}"; do
+        if [[ $(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null || :) != installed ]]; then
+            missing+=("$name")
+        fi
+    done
+    if ((${#missing[@]})); then
+        echo '正在补齐桌面和本机终端的依赖…'
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o Acquire::Retries=3 update
+        apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y \
+            --no-install-recommends --no-remove "${missing[@]}"
+    fi
+}
+
+check_terminal_account() {
+    if [[ -f $units/debian-chrome-telegram.service && -f $lib/telegram.service ]]; then
+        [[ $(id -u dchrome-tg) != 0 && $(id -gn dchrome-tg) == dchrome-tg ]] ||
+            fail 'Telegram 账号不匹配，请检查 dchrome-tg。'
+    elif getent passwd dchrome-tg >/dev/null || getent group dchrome-tg >/dev/null ||
+        [[ -e $units/debian-chrome-telegram.service || -e /var/lib/debian-chrome-telegram ||
+           -e /run/debian-chrome-telegram ]]; then
+        fail '发现已有的同名 Telegram 账号、数据或服务，已取消操作。'
+    fi
+    if [[ -e $units/debian-chrome-terminal.service && -f $lib/terminal.service ]]; then
+        [[ $(id -u dchrome-term) != 0 && $(id -gn dchrome-term) == dchrome-term &&
+           $(getent passwd dchrome-term | cut -d: -f6) == /run/debian-chrome-terminal ]] ||
+            fail '终端专用账号不匹配，请检查 dchrome-term。'
+    elif getent passwd dchrome-term >/dev/null || getent group dchrome-term >/dev/null ||
+         [[ -e $sudo_rule || -L $sudo_rule || -e $units/debian-chrome-terminal.service ||
+            -e /run/debian-chrome-terminal || -e /var/lib/debian-chrome-browser ]]; then
+        fail '发现已有的同名终端账号、授权或服务，已取消操作。'
+    fi
+}
+
+create_terminal_account() {
+    useradd --system --user-group --no-create-home --home-dir /run/debian-chrome-terminal \
+        --shell /bin/bash dchrome-term
+}
+
+create_telegram_account() {
+    useradd --system --user-group --no-create-home --home-dir /var/lib/debian-chrome-telegram \
+        --shell /usr/sbin/nologin dchrome-tg
 }
 
 # Detect the local source address without contacting any IP-lookup service.
@@ -179,18 +292,19 @@ create_accounts() {
 }
 
 unpack_files() {
-    mkdir -p "$stage/web"
+    mkdir -p "$stage/web" "$stage/extension"
     # BUNDLE_FILES
 }
 
 install_manager() {
-    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.sh,session.service,gateway.service,warp.sh} "$lib/"
+    install -m 644 "$stage"/{settings.sh,check.py,fetch.py,session.service,gateway.service,warp.sh} "$lib/"
     install -m 755 "$stage/manage.sh" "$bin"
 }
 
 install_files() {
-    install -d -m 755 "$lib" "$lib/web"
-    install -m 644 "$stage"/{gateway.py,guard.py} "$lib/"
+    install -d -m 755 "$lib" "$lib/web" "$lib/extension"
+    install -m 644 "$stage"/{gateway.py,guard.py,desktop.py,launcher.py,profiles.py,browser.sh,session.sh,pinyin.sh,tint2rc,terminal.sh,terminal.service,telegram.sh,telegram.service} "$lib/"
+    install -m 644 "$stage"/extension/* "$lib/extension/"
     install -m 644 "$stage"/web/* "$lib/web/"
     install_manager
 }
@@ -224,8 +338,10 @@ main() {
             update_installation
             return
         fi
-        install_manager
-        echo '管理菜单已更新。原设置和浏览会话均已保留。请运行 debian-chrome。'
+        # The old gateway cannot use the new credential until a full update.
+        install -m 644 "$stage"/{settings.sh,fetch.py} "$lib/"
+        install -m 755 "$stage/manage.sh" "$bin"
+        echo '菜单已更新。请运行 debian-chrome 并选择 10 完成桌面升级。'
         return
     fi
     if [[ -f $cfg/managed ]]; then
@@ -241,9 +357,14 @@ main() {
             fi
         done
     fi
+    check_terminal_account
     choose_settings
+    choose_access_path
     choose_password
+    choose_applications
+    choose_terminal_admin
     install_packages
+    if [[ $telegram == yes ]]; then install_telegram; fi
     valid_port "$port" || fail "端口 $port 已被占用"
     if [[ ! -f $cfg/managed ]] && nft list table inet debian_chrome &>/dev/null; then
         fail '发现同名 nftables 表 inet debian_chrome，请先检查。'
@@ -258,14 +379,23 @@ main() {
     WARP="$warp" python3 -I "$stage/guard.py" check ||
         fail '无法启用浏览器的 nftables 出站隔离，请检查 VPS 内核与网络权限。'
     [[ -r /usr/share/novnc/core/rfb.js ]] || fail '缺少 noVNC 客户端文件'
+    # Do not leave a conflicting account behind if provisioning stops midway.
+    trap 'if [[ -e $stage/new-terminal && ! -f $units/debian-chrome-terminal.service ]]; then userdel dchrome-term || :; fi
+          if [[ -e $stage/new-telegram && ! -f $units/debian-chrome-telegram.service ]]; then userdel dchrome-tg || :; fi
+          rm -rf -- "$stage"' EXIT
+    if ! id dchrome-term &>/dev/null; then create_terminal_account; touch "$stage/new-terminal"; fi
+    if ! id dchrome-tg &>/dev/null; then create_telegram_account; touch "$stage/new-telegram"; fi
     if [[ -f $units/debian-chrome.service ]]; then
         systemctl stop debian-chrome.service debian-chrome-session.service
     fi
     save_config
+    save_access_path
+    save_desktop_config
     save_password
     ensure_certificate
     install_files
     render_units
+    set_terminal_admin "$terminal_admin"
     systemctl daemon-reload
     if [[ $warp == yes ]]; then
         bash "$lib/warp.sh" setup || fail '未能启用 WARP，安装已中止。请排查后重新运行。'
@@ -276,7 +406,7 @@ main() {
     systemctl enable --now debian-chrome.service
     local scheme=http
     if [[ $tls == yes ]]; then scheme=https; fi
-    if ! systemctl is-active -q debian-chrome-session ||
+    if ! systemctl is-active -q debian-chrome-session || ! terminal_ready ||
         ! python3 -I "$stage/check.py" "$scheme://127.0.0.1:$port/"; then
         "$bin" logs
         fail '服务启动检查失败。请查看上方日志。'

@@ -1,0 +1,48 @@
+rounded = 0
+border_width = 0
+background_color = #1d1d1d 100
+
+rounded = 4
+background_color = #303030 100
+background_color_hover = #414141 100
+
+rounded = 4
+background_color = #4a4a4a 100
+
+panel_items = PTC
+panel_size = 100% 34
+panel_position = top center horizontal
+panel_padding = 6 3 6
+panel_background_id = 1
+panel_layer = top
+panel_dock = 0
+panel_monitor = all
+strut_policy = follow_size
+
+button = new
+button_icon = /usr/share/pixmaps/debian-logo.png
+button_text = 桌面
+button_font = Noto Sans CJK SC Bold 10
+button_font_color = #ffffff 100
+button_padding = 9 3 6
+button_background_id = 2
+button_lclick_command = xdotool key super+d
+
+taskbar_mode = single_desktop
+taskbar_padding = 0 0 5
+task_text = 1
+task_icon = 1
+task_maximum_size = 215 30
+task_padding = 8 4 6
+task_font = Noto Sans CJK SC 10
+task_font_color = #eeeeee 100
+task_active_font_color = #ffffff 100
+task_background_id = 2
+task_active_background_id = 3
+mouse_left = toggle_iconify
+mouse_right = none
+mouse_middle = none
+time1_format = %m月%d日   %H:%M
+time1_font = Noto Sans CJK SC Bold 10
+clock_font_color = #ecf5ff 100
+clock_padding = 10 0

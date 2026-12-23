@@ -29,6 +29,12 @@ load_config() {
     local address=$host
     if [[ $address == *:* ]]; then address="[$address]"; fi
     url="$scheme://$address:$port/"
+    if [[ -s access-path ]]; then
+        access_path=$(<access-path)
+        valid_access_path "$access_path" || fail '访问目录配置无效。'
+        url+="$access_path/"
+    fi
+    load_desktop_config
 }
 
 show_endpoint() {
@@ -46,6 +52,8 @@ show_endpoint() {
 show_info() {
     show_endpoint
     printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
+    if [[ -e $sudo_rule ]]; then echo '终端免密 sudo su 已开启，登录桌面即可获得 root 权限。'
+    else echo '终端免密 sudo su 已关闭。'; fi
 }
 
 confirm() {
@@ -69,7 +77,7 @@ state_label() {
 }
 
 menu() {
-    local choice cmd web_state browser_state platform ssl_label warp_label
+    local choice cmd web_state browser_state platform ssl_label warp_label admin_label telegram_label storage
     while :; do
         load_config
         web_state=$(systemctl is-active "$service" || :)
@@ -85,7 +93,9 @@ menu() {
         ssl_label=关闭 warp_label=关闭
         if [[ $tls == yes ]]; then ssl_label=开启; fi
         if [[ $warp == yes ]]; then warp_label=开启; fi
-        printf '网页入口 %s    浏览器 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
+        admin_label=关闭
+        if [[ -e $sudo_rule ]]; then admin_label=开启; fi
+        printf '网页入口 %s    桌面 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
         printf '  1  修改浏览器 UA    [%s]\n' "$platform"
         printf '  2  修改访问端口     [%s]\n' "$port"
         printf '  3  修改访问密码\n'
@@ -97,8 +107,17 @@ menu() {
         else
             echo '  8  启动服务'
         fi
-        printf '  9  重启并清空浏览会话\n 10  一键更新（GitHub，保留配置和密码，有更新时清空会话）\n 11  一键卸载\n  0  退出\n\n'
-        read -rp '请选择 [0-11]：' choice || return 0
+        printf '  9  重启并清空桌面会话\n 10  一键更新（GitHub，保留配置和密码，有更新时清空会话）\n 11  一键卸载\n'
+        telegram_label=关闭 storage=临时无痕
+        if [[ $chrome_persist == yes ]]; then storage=保留; fi
+        if [[ $chrome_persist == no ]]; then storage=临时; fi
+        if [[ $telegram == yes ]]; then
+            telegram_label=临时
+            if [[ $telegram_persist == yes ]]; then telegram_label=保留登录; fi
+        fi
+        printf ' 12  终端免密 sudo su [%s]\n 13  Telegram Desktop [%s]\n' "$admin_label" "$telegram_label"
+        printf ' 14  Chromium 资料    [%s]\n 15  修改访问目录\n  0  退出\n\n' "$storage"
+        read -rp '请选择 [0-15]：' choice || return 0
         case "$choice" in
             1) cmd=ua ;;
             2) cmd=port ;;
@@ -115,12 +134,16 @@ menu() {
             11)
                 if "$bin" uninstall; then return 0; fi
                 continue ;;
+            12) cmd='admin' ;;
+            13) cmd=telegram ;;
+            14) cmd=storage ;;
+            15) cmd=path ;;
             0|q|Q) return 0 ;;
-            *) echo '请输入 0 到 11。'; continue ;;
+            *) echo '请输入 0 到 15。'; continue ;;
         esac
         # Run one action per process so cancellation or a failed change returns here.
         if [[ $cmd == stop || $cmd == restart ]]; then
-            read -rp '当前标签页和临时数据会被清空，继续吗？[y/N]：' choice || return 0
+            read -rp '桌面和终端将关闭，临时资料会清空，继续吗？[y/N]：' choice || return 0
             [[ ${choice,,} == y || ${choice,,} == yes ]] || continue
         fi
         "$bin" "$cmd" || :
@@ -130,6 +153,36 @@ menu() {
 select_change() {
     local reply
     case "$1" in
+        path)
+            [[ -f access-path ]] || fail '请先在菜单选择 10 完成升级。'
+            read -rp '输入新访问目录 [回车随机]：' reply || exit 0
+            normalize_path "$reply" || fail '仅支持 1–96 个英文字母、数字、下划线或短横线。'
+            [[ $access_path != "$(<access-path)" ]] || { echo '目录未改变。'; exit 0; } ;;
+        telegram|storage)
+            [[ -f $lib/telegram.service ]] || fail '请先在菜单选择 10 完成升级。'
+            if [[ $1 == telegram ]]; then
+                read -rp '1 启用并保留登录  2 启用临时模式  3 关闭  0 返回：' reply || exit 0
+                case $reply in
+                    1) telegram=yes telegram_persist=yes ;;
+                    2) telegram=yes telegram_persist=no ;;
+                    3) telegram=no ;;
+                    ''|0) exit 0 ;;
+                    *) fail '无效选项。' ;;
+                esac
+            else
+                read -rp '1 保留资料和历史记录  2 临时资料  3 临时无痕（默认禁用扩展）  0 返回：' reply || exit 0
+                case $reply in
+                    1) chrome_persist=yes ;;
+                    2) chrome_persist=no ;;
+                    3) chrome_persist=private ;;
+                    ''|0) exit 0 ;;
+                    *) fail '无效选项。' ;;
+                esac
+            fi
+            if [[ $chrome_persist == "$CHROME_PERSIST" && $telegram == "$TELEGRAM" &&
+                  $telegram_persist == "$TELEGRAM_PERSIST" ]]; then echo '设置未改变。'; exit 0; fi
+            confirm '将重建桌面并结束终端会话，保留已保存的资料，继续吗？'
+            if [[ $1 == telegram && $telegram == yes ]]; then install_telegram; fi ;;
         ua)
             read -rp '1 Windows  2 macOS  3 Linux  4 原生 Chromium（不覆盖 UA）  0 返回：' reply || exit 0
             case ${reply,,} in
@@ -141,7 +194,7 @@ select_change() {
                 *) fail '无效的 UA 选项。' ;;
             esac
             [[ $ua != "$UA" ]] || { echo 'UA 未改变。'; exit 0; }
-            confirm '修改 UA 会重建浏览器并清空当前标签页，继续吗？' ;;
+            confirm '修改 UA 会重建桌面并结束终端会话，继续吗？' ;;
         port)
             read -rp '输入新端口 [回车随机，0 返回]：' port || exit 0
             case "$port" in
@@ -168,11 +221,11 @@ select_change() {
                     [[ $port != 40000 ]] || fail '请先将网页访问端口从 40000 改为其他端口。'
                     echo '首次启用会安装 Cloudflare 客户端。验证失败将保持浏览器断网，需手动重试或关闭 WARP。'
                     echo 'Cloudflare 服务条款 https://www.cloudflare.com/application/terms/'
-                    confirm '同意条款并重建浏览器吗？当前标签页会清空。'
+                    confirm '同意条款并重建桌面吗？终端和临时会话将结束。'
                     warp=yes ;;
                 2)
                     [[ $warp == yes ]] || { echo 'WARP 已关闭。'; exit 0; }
-                    confirm '关闭 WARP 将改用 VPS 直连并清空当前标签页，继续吗？'
+                    confirm '关闭 WARP 将改用 VPS 直连并结束桌面和终端会话，继续吗？'
                     warp=no ;;
                 3) warp_status; exit 0 ;;
                 ''|0) exit 0 ;;
@@ -195,6 +248,12 @@ restore_on_exit() {
         echo '变更失败，正在恢复原设置。' >&2
         local restored=yes
         cp -p "$stage/old"/{config,password} "$cfg/" || restored=no
+        if [[ -f $stage/old/access-path ]]; then cp -p "$stage/old/access-path" "$cfg/" || restored=no; fi
+        if [[ -f $stage/old/desktop.conf ]]; then
+            cp -p "$stage/old/desktop.conf" "$cfg/" || restored=no
+        else
+            rm -f "$cfg/desktop.conf" || restored=no
+        fi
         cp -p "$stage/old/"*.service "$units/" || restored=no
         if [[ -s $stage/old/cert.pem && -s $stage/old/key.pem ]]; then
             cp -p "$stage/old/"*.pem "$cfg/" || restored=no
@@ -206,7 +265,7 @@ restore_on_exit() {
         fi
         if [[ $restored != yes ]]; then echo '恢复时发生错误，请检查 debian-chrome status。' >&2; fi
     fi
-    rm -f "$cfg/config.new" "$cfg/password.new"
+    rm -f "$cfg/config.new" "$cfg/password.new" "$cfg/access-path.new" "$cfg/desktop.conf.new"
     rm -rf -- "$stage"
     exit "$rc"
 }
@@ -214,7 +273,7 @@ restore_on_exit() {
 apply_change() {
     local action=$1
     target=$service
-    if [[ $action == ua || $action == warp ]]; then target=$session; fi
+    case $action in ua|warp|telegram|storage) target=$session ;; esac
     running=no
     if systemctl is-active --quiet "$target" || systemctl is-active --quiet "$service"; then
         running=yes
@@ -228,14 +287,17 @@ apply_change() {
     trap restore_on_exit EXIT
     mkdir "$stage/old"
     cp -p config password "$units"/debian-chrome{,-session}.service "$stage/old/"
+    if [[ -f access-path ]]; then cp -p access-path "$stage/old/"; fi
+    if [[ -f desktop.conf ]]; then cp -p desktop.conf "$stage/old/"; fi
     if [[ -s cert.pem && -s key.pem ]]; then cp -p cert.pem key.pem "$stage/old/"; fi
     rollback=yes
     if [[ $action == warp ]]; then systemctl stop "$session"; fi
-    if [[ $action == password || $action == reset-password ]]; then
-        save_password
-    else
-        save_config
-    fi
+    case $action in
+        password|reset-password) save_password ;;
+        path) save_access_path ;;
+        telegram|storage) save_desktop_config ;;
+        *) save_config ;;
+    esac
     if [[ $action == ssl ]]; then ensure_certificate; fi
     render_units
     systemctl daemon-reload
@@ -254,6 +316,8 @@ apply_change() {
         systemctl restart "$target"
         if [[ $target == "$service" ]]; then
             python3 -I "$lib/check.py" "$scheme://127.0.0.1:$port/" --gateway
+        elif [[ -f $lib/terminal.service ]]; then
+            terminal_ready
         fi
         echo '设置已生效。'
     else
@@ -261,10 +325,27 @@ apply_change() {
     fi
     rollback=no
     case "$action" in
-        port|ssl) show_endpoint ;;
+        port|ssl|path) show_endpoint ;;
         password|reset-password) show_info ;;
         ua|warp) printf '浏览器 UA  %s    WARP  %s\n' "$ua" "$warp" ;;
     esac
+}
+
+toggle_admin() {
+    [[ -f $lib/terminal.service ]] || fail '请先在菜单选择 10 完成桌面升级。'
+    if [[ -e $sudo_rule ]]; then
+        confirm '关闭免密 sudo su 并结束当前终端会话吗？'
+        set_terminal_admin no
+        systemctl try-restart debian-chrome-terminal.service
+        echo '已关闭终端免密 sudo su。'
+    else
+        echo '警告！能访问桌面的人都能取得这台 VPS 的完整 root 权限。'
+        echo '请使用独立强密码、HTTPS，并在防火墙中仅放行自己的 IP。'
+        if [[ $tls == no ]]; then echo '危险！当前使用 HTTP，密码及终端内容将以明文传输。'; fi
+        confirm '确定允许桌面终端免密执行 sudo su 吗？'
+        set_terminal_admin yes
+        echo '已开启。在桌面的终端中执行 sudo su 即可。'
+    fi
 }
 
 update() {
@@ -280,11 +361,24 @@ update() {
 
 uninstall() {
     if [[ ${1:-} != --yes ]]; then
-        read -rp '将永久删除服务、会话、配置、密码和证书。输入 uninstall 确认，回车取消：' reply
+        read -rp '永久删除桌面、浏览器和 Telegram 资料、配置、密码及证书。输入 uninstall 确认，回车取消：' reply
         [[ $reply == uninstall ]] || { echo '已取消卸载。'; exit 1; }
     fi
     systemctl disable --now "$service"
     systemctl stop "$session"
+    if [[ -f $lib/terminal.service ]]; then
+        set_terminal_admin no
+        systemctl stop debian-chrome-terminal.service
+        rm -f /etc/systemd/system/debian-chrome-terminal.service
+        userdel dchrome-term
+        rm -rf /var/lib/debian-chrome-browser
+    fi
+    if [[ -f $lib/telegram.service ]]; then
+        systemctl stop debian-chrome-telegram.service
+        rm -f /etc/systemd/system/debian-chrome-telegram.service
+        userdel dchrome-tg
+        rm -rf /var/lib/debian-chrome-telegram
+    fi
     bash "$lib/warp.sh" stop
     nft destroy table inet debian_chrome
     rm -f /etc/systemd/system/debian-chrome{,-session}.service
@@ -301,19 +395,27 @@ case ${1:-menu} in
     menu) menu; exit 0 ;;
     update) update; exit 0 ;;
     info|logs|status|warp-status) ;;
-    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall)
+    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall|admin|telegram|storage|path)
         exec 9>/run/debian-chrome-install.lock
         flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
-    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall]'; exit 0 ;;
+    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|update|uninstall|admin|telegram|storage|path]'; exit 0 ;;
 esac
+
+if [[ ! -f $lib/telegram.service || ! -f $cfg/access-path ]]; then
+    case $1 in
+        info|logs|status|warp-status|start|stop|restart|uninstall) ;;
+        *) fail '请先选择 10 完成桌面升级，原有设置将保留。' ;;
+    esac
+fi
 
 load_config
 case "$1" in
     info) show_info ;;
+    admin) toggle_admin ;;
     warp-status) warp_status ;;
-    status) systemctl --no-pager --full status "$service" "$session" ;;
+    status) systemctl --no-pager --full status "$service" "$session" debian-chrome-terminal ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
     logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    ua|port|ssl|password|reset-password|warp) select_change "$1"; apply_change "$1" ;;
+    ua|port|ssl|password|reset-password|warp|telegram|storage|path) select_change "$1"; apply_change "$1" ;;
     uninstall) uninstall "${2:-}" ;;
 esac

@@ -9,6 +9,7 @@ Group=dchrome-web
 SupplementaryGroups=dchrome
 EnvironmentFile=/etc/debian-chrome/config
 LoadCredential=password:/etc/debian-chrome/password
+LoadCredential=access-path:/etc/debian-chrome/access-path
 # TLS_CREDENTIALS
 # PRIVILEGED_PORT
 ExecStart=/usr/bin/python3 -I /usr/local/lib/debian-chrome/gateway.py

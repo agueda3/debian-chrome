@@ -1,9 +1,12 @@
 #!/bin/bash
-# Sourced by the installer, under its lock. No writes to /etc/debian-chrome.
+# Sourced under the install lock. Only add an access path when migrating old installs.
 declare -g cfg lib bin units stage work switching
 # This file is sourced inside main. The EXIT trap runs after its locals unwind.
 declare -ga active=()
 switching=no
+added_terminal=no
+added_telegram=no
+added_path=no
 
 # Build a complete new tree and render systemd units with the existing options.
 stage_program() {
@@ -15,6 +18,8 @@ program_matches() {
     cmp -s "$work/debian-chrome" "$bin" &&
         cmp -s "$work/debian-chrome.service" "$units/debian-chrome.service" &&
         cmp -s "$work/debian-chrome-session.service" "$units/debian-chrome-session.service" &&
+        cmp -s "$work/debian-chrome-terminal.service" "$units/debian-chrome-terminal.service" &&
+        cmp -s "$work/debian-chrome-telegram.service" "$units/debian-chrome-telegram.service" &&
         diff -qr --exclude=__pycache__ "$work/new" "$lib" >/dev/null
 }
 
@@ -25,12 +30,21 @@ finish_update() {
     set +e
     if [[ $switching == yes ]]; then
         echo '更新未完成，正在恢复旧程序和服务。' >&2
+        if [[ $added_path == yes ]]; then rm -f "$cfg/access-path" "$cfg/access-path.new" || restored=no; fi
         if [[ -d $work/old/lib ]]; then
             systemctl stop debian-chrome.service debian-chrome-session.service || restored=no
             if [[ -e $lib ]]; then mv -T "$lib" "$work/failed" || restored=no; fi
             mv -T "$work/old/lib" "$lib" || restored=no
             cp -p "$work/old/debian-chrome" "$bin" || restored=no
             cp -p "$work/old/"*.service "$units/" || restored=no
+            if [[ $added_terminal == yes ]]; then
+                rm -f "$units/debian-chrome-terminal.service" || restored=no
+                remove_empty_state /var/lib/debian-chrome-browser
+            fi
+            if [[ $added_telegram == yes ]]; then
+                rm -f "$units/debian-chrome-telegram.service" || restored=no
+                remove_empty_state /var/lib/debian-chrome-telegram
+            fi
             systemctl daemon-reload || restored=no
         fi
         if ((${#active[@]})); then
@@ -40,6 +54,8 @@ finish_update() {
         if [[ $restored == yes ]]; then
             echo '已恢复旧程序，配置和密码未变。' >&2
         fi
+        if [[ $added_terminal == yes ]]; then userdel dchrome-term || restored=no; fi
+        if [[ $added_telegram == yes ]]; then userdel dchrome-tg || restored=no; fi
     fi
     if [[ $restored == yes ]]; then
         rm -rf -- "$work"
@@ -50,10 +66,22 @@ finish_update() {
     exit "$rc"
 }
 
+remove_empty_state() {
+    # The preflight rejected any existing directory. Never remove user files.
+    if [[ -d $1 ]] && ! rmdir "$1"; then
+        printf '已保留非空资料目录，请在重试前检查 %s。\n' "$1" >&2
+    fi
+}
+
 update_installation() {
     local scheme=http unit state
     # shellcheck source=/dev/null
     source "$cfg/config"
+    load_desktop_config
+    if [[ -f $cfg/access-path ]]; then
+        access_path=$(<"$cfg/access-path")
+        valid_access_path "$access_path" || fail '原访问目录无效，已取消更新。'
+    fi
     port=${PORT:-} tls=${TLS:-} warp=${WARP:-}
     [[ ${UA:-} =~ ^(windows|macos|linux|native)$ && -n ${HOST:-} &&
         $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 &&
@@ -68,7 +96,7 @@ update_installation() {
     trap finish_update EXIT
     trap 'exit 130' HUP INT TERM
     stage_program
-    if program_matches; then
+    if [[ -f $cfg/access-path ]] && program_matches; then
         echo '当前已是最新版本，无需重启。'
         return
     fi
@@ -84,23 +112,51 @@ update_installation() {
         fail '网页入口仍在运行，但浏览器未就绪。请稍后重试，或先停止服务再更新。'
     fi
     WARP="$warp" python3 -I "$stage/guard.py" check
+    check_terminal_account
+    install_desktop_dependencies
     mkdir "$work/old"
     cp -p "$bin" "$units"/debian-chrome{,-session}.service "$work/old/"
+    if [[ -f $units/debian-chrome-terminal.service ]]; then
+        cp -p "$units/debian-chrome-terminal.service" "$work/old/"
+    fi
+    if [[ -f $units/debian-chrome-telegram.service ]]; then
+        cp -p "$units/debian-chrome-telegram.service" "$work/old/"
+    fi
     echo '正在更新程序，保留现有配置、密码和证书…'
     switching=yes
+    if [[ ! -f $cfg/access-path ]]; then
+        added_path=yes
+        normalize_path random
+        save_access_path
+    fi
+    if [[ ! -f $work/old/debian-chrome-terminal.service ]]; then
+        create_terminal_account
+        added_terminal=yes
+    fi
+    if [[ ! -f $work/old/debian-chrome-telegram.service ]]; then
+        create_telegram_account
+        added_telegram=yes
+    fi
     systemctl stop debian-chrome.service debian-chrome-session.service
     mv -T "$lib" "$work/old/lib"
     mv -T "$work/new" "$lib"
     install -m 755 "$work/debian-chrome" "$bin"
-    install -m 644 "$work"/debian-chrome{,-session}.service "$units/"
+    install -m 644 "$work"/debian-chrome{,-session,-terminal,-telegram}.service "$units/"
     systemctl daemon-reload
     if ((${#active[@]})); then
         systemctl start "${active[@]}"
         systemctl is-active -q debian-chrome-session.service
+        terminal_ready
         if [[ ${active[0]} == debian-chrome.service ]]; then
             python3 -I "$lib/check.py" "$scheme://127.0.0.1:$port/"
         fi
     fi
     switching=no
     echo '更新完成。配置、密码和证书已保留。'
+    if [[ $added_path == yes ]]; then
+        local address=$HOST
+        if [[ $address == *:* ]]; then address="[$address]"; fi
+        printf '首次启用访问目录，原根地址现返回 403。请使用新地址  %s://%s:%s/%s/\n' \
+            "$scheme" "$address" "$port" "$access_path"
+    fi
 }

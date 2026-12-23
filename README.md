@@ -1,165 +1,206 @@
 # debian-chrome
 
-在 Debian 13 VPS 上运行带原生地址栏的中文 Chromium。用电脑或手机打开安装完成后显示的地址，登录后即可操作浏览器。网页请求默认从 VPS 发出，也可以选用 Cloudflare WARP 出口。支持本机与远程浏览器双向复制粘贴文字。
+在 Debian 13 VPS 上一键部署轻量云桌面。使用 [Debian 13 官方 Ceratopsian 壁纸](https://bits.debian.org/2024/12/ceratopsian-will-be-the-default-theme-for-debian-13.html)、GTK 3、Openbox 和 tint2。电脑或手机登录后，点击图标即可打开中文 Chromium、本机终端或选装的 Telegram Desktop。Chromium 默认通过 VPS 直连，也可单独使用 Cloudflare WARP。
+
+**仅供个人使用。** 所有登录设备共享同一个桌面和已登录的应用。终端直接操作这台 VPS。免密 `sudo su` 默认关闭，**一旦开启，任何能登录桌面的人都能取得 VPS 的 root 权限**。请使用独立强密码、HTTPS 和 IP 白名单。
 
 ## 一键安装
 
-在 Debian 13 的 SSH 终端中以 root 身份执行。命令先下载完整安装脚本，下载失败时不会运行。
+需要以 systemd 启动、支持非特权用户命名空间和 nftables 的 Debian 13 VPS。建议使用独立的 KVM 虚拟机，至少 2 GiB 内存、3 GiB 可用磁盘，另为应用和个人资料预留空间。无需预装桌面、Docker 或 Nginx。
+
+在 VPS 的 **SSH 终端**以 root 身份执行。命令先下载完整的[安装脚本](install.sh)，下载失败时不会运行。已有安装请看[更新与卸载](#更新与卸载)，直接重装会重设密码。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.sh -o debian-chrome-install.sh && bash debian-chrome-install.sh
 ```
 
-普通用户请将最后的 `bash` 换成 `sudo bash`。如果系统缺少 curl，先运行 `apt-get update && apt-get install -y curl ca-certificates`。安装脚本需要 root 权限，运行前可以[查看源码](install.sh)。
+普通用户请将最后的 `bash` 换成 `sudo bash`。若系统缺少 curl，先以 root 身份执行 `apt-get update && apt-get install -y curl ca-certificates`。
 
-安装时按顺序选择五项，连续回车可使用默认值。
+安装器按以下顺序询问。连续回车或使用 `--defaults` 即可采用新装默认值。
 
 | 选项 | 默认值 | 其他选择 |
 | --- | --- | --- |
-| Chrome User-Agent | 1 · Windows | 2 · macOS，3 · Linux，4 · 原生 Chromium（不覆盖 UA） |
-| 外部 TCP 端口 | 在 12000–59999 中随机选取空闲端口 | 手动指定，例如 `12345`。跳过占用或浏览器限制的端口 |
-| SSL / HTTPS | Y · 开启 | n · 关闭，仅适用于受信网络。HTTP 会明文传输密码、画面和键盘输入 |
-| Cloudflare WARP | N · 关闭 | y · 同意 Cloudflare 条款并启用浏览器专用出口 |
-| 外部访问密码 | 回车生成 32 位随机十六进制密码 | 自己输入并确认，输入时不回显。建议至少 12 位 |
+| Chromium UA | 4 · 原生 Chromium | 1 · Windows，2 · macOS，3 · Linux |
+| 外部 TCP 端口 | 在 12000–59999 中随机选择空闲端口 | 手动指定，例如 `12345`。跳过占用或浏览器限制的端口 |
+| SSL / HTTPS | Y · 开启 | n · 仅限受信网络。HTTP 会明文传输密码、画面和按键 |
+| Cloudflare WARP | N · 关闭 | y · 同意 Cloudflare 条款并仅为 Chromium 开启代理 |
+| 访问目录 | 回车生成 32 位随机十六进制目录 | 可自定义 1–96 个英文字母、数字、下划线或短横线，区分大小写 |
+| 桌面访问密码 | 回车生成 32 位随机十六进制密码 | 自行输入并确认，输入时不回显。建议至少 12 位 |
+| 保留 Chromium 资料 | Y · 保留 | n · 每次启动使用独立临时资料，可使用右键翻译 |
+| 安装 Telegram Desktop | N · 不安装 | y · 安装并显示桌面图标 |
+| 保留 Telegram 登录 | Y · 保留，仅在选择安装时询问 | n · 使用临时资料 |
+| 终端免密 `sudo su` | N · 关闭 | y · 允许从桌面终端直接取得 root 权限 |
 
-需要使用 systemd、支持非特权用户命名空间和 nftables 的 Debian 13 VPS。建议使用独立的 KVM 虚拟机，至少 2 GiB 内存、3 GiB 可用磁盘。无需提前安装桌面环境、Docker 或 Nginx。
+### 安装参数
 
-安装后，在 VPS 的 SSH 终端输入 `debian-chrome` 即可进入[管理菜单](#管理菜单)，随时修改单项设置。
+下载后也可以指定参数。下面的示例启用 Telegram 并保留其登录状态，同时让 Chromium 使用临时资料。
 
-## 打开浏览器
+```bash
+bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
+  --path random --telegram yes --telegram-persist yes --chrome-persist no
+```
 
-1. 安装完成后会直接打印访问地址、账号 `chrome`、完整密码、UA、WARP 设置及 HTTPS 证书指纹。请妥善保存密码，不要分享终端截图。仅在云安全组和系统防火墙中向自己的 IP 放行选定的 TCP 端口，同时检查 IPv6 规则。脚本不会自动开放入站端口。
-2. 在本地浏览器打开显示的地址，例如 `https://203.0.113.10:12345/`。默认使用自签名证书，首次访问会有警告。**先在证书详情里核对 SHA-256 指纹**，一致后再继续并输入账号密码。
-3. 在画面内的 Chromium 地址栏输入网址，按回车访问。左侧小箭头可以选中远程地址栏、粘贴中文、发送回车和切换全屏。手机上选择「选中地址栏」，输入网址后点「粘贴到远端」，再从菜单点「回车」。
+支持 `--ua windows|macos|linux|native`、`--port random|端口号`、`--ssl yes|no`、`--host IP`、`--path random|目录名`、`--warp yes|no`、`--chrome-persist yes|no`、`--telegram yes|no` 和 `--telegram-persist yes|no`。`--defaults` 自动生成密码并关闭终端免密授权。自定义密码只能在交互终端输入。非交互开启 WARP 须先阅读并同意条款，再加 `--warp yes --accept-warp-terms`。
 
-![登录后显示的远程 Chromium 窗口和左侧工具栏入口](docs/browser.png)
+## 登录和使用桌面
 
-如果 VPS 位于 NAT 后面，自动识别的地址可能是内网 IP。请确认公网端口映射，使用公网地址连接，或安装时传入 `--host 公网IP`。这个参数影响显示的地址和自签名证书，服务仍在可用的 IPv4 和 IPv6 接口上监听。
+1. 安装完成后，SSH 终端会显示地址、账号 `chrome`、完整密码、UA、WARP 设置及 HTTPS 证书指纹。不要分享终端截图。在云安全组和防火墙中仅向自己的 IP 放行所选 TCP 端口，并检查 IPv6 规则。脚本不会自动放行入站流量。
+2. 在本地浏览器打开包含目录的完整地址，例如 `https://203.0.113.10:12345/myDesk_7p9/`，保留末尾的 `/`。默认使用自签名证书，首次访问会有警告。**先核对证书详情中的 SHA-256 指纹**，与 SSH 终端显示的一致后再输入账号密码。
+3. 点击桌面图标打开应用。在远程 Chromium 地址栏输入网址并回车。最小化后点击顶部任务栏恢复窗口。关闭最后一个 Chromium 窗口后仍可使用桌面，再点图标就能重新打开浏览器。
 
-## 直接复制粘贴
+![Debian 13 远程桌面的三个应用图标和顶部任务栏](docs/desktop.png)
 
-- **本机到远程**　在本机复制文字，点击远程地址栏或输入框，按 `Ctrl+V`。macOS 用 `⌘V`。
-- **远程到本机**　在远程网页中选中文字，按 `Ctrl+C` 或 `⌘C`，看到「已复制到本机」后即可在本地粘贴。也可以使用左侧菜单的「复制到本机」。只选中文字不会改写本机剪贴板。
-- 仅支持纯文本，包括中文和表情。快捷粘贴单次上限 120 KiB，不轮询本地剪贴板。请优先使用 HTTPS。遇到浏览器权限限制时，可从选中弹窗手动复制，或用「输入文字」面板粘贴。
+**只访问 IP 和端口看到 403 属于正常情况。** 根路径、错误目录及缺少末尾斜杠的地址均不会弹出登录框。正确目录下的页面、静态资源和 WebSocket 连接仍要求密码。目录可能出现在浏览历史、终端输出或上游代理日志中，请不要将目录当作密码。忘记完整地址时，在 SSH 终端运行 `debian-chrome info`。
+
+左侧小箭头可展开桌面操作菜单。手机上先打开 Chromium，再点「浏览器地址栏」，输入网址后点「粘贴到远端」，最后点「回车」。
+
+### 中文输入与右键翻译
+
+- 桌面内置 Fcitx 5 本地拼音。点进输入框，把本机键盘切到英文，按 `Ctrl + 空格` 或点左侧「中英文切换」。输入拼音，按空格选首项或数字键选词。再次切换回英文后再输入终端命令。也可通过「输入文字」使用本机输入法。
+- 在普通 HTTP 或 HTTPS 网页的空白处右键选择「翻译此页」，选中文字后右键选择「翻译选中文字」。内置扩展只在点选时打开 Google 翻译，整页翻译会提交网址及其查询参数，选文翻译会提交选中的文字。请勿提交敏感内容。需登录的页面不一定能通过网址翻译。
+- 扩展不作用于浏览器设置页、新标签页等内部页面。无痕模式默认不运行扩展。原来使用无痕模式的用户可以通过菜单 **14** 切换到保留或临时资料模式。
+
+### 断开与重连
+
+- **关闭本地标签页**后，重新打开原地址即可连接。所有客户端断开约 10 分钟后，系统会重建桌面，结束运行中的应用和终端任务。请提前保存工作。
+- **VPS 使用 NAT** 时，自动识别到的可能是内网 IP。请检查公网端口映射，使用公网地址连接。安装时可传入 `--host 公网IP` 调整显示地址和自签名证书，服务仍在可用的 IPv4 和 IPv6 接口上监听。
+
+### 应用与资料保存
+
+- **Chromium**　新安装默认保留浏览器资料，包括书签、历史记录和网站允许保留的 Cookie。菜单 **14** 可选择保留、临时资料或临时无痕。后两种模式退出浏览器后清理临时目录。旧版更新沿用原来的 UA 和无痕模式。
+- **Telegram Desktop**　菜单 **13** 可选择关闭、启用并保留登录或启用临时模式。首次启用时通过 APT 安装 [telegram-desktop](https://packages.debian.org/trixie-backports/telegram-desktop)。现有软件源找不到该包时，会添加 Debian 官方的 [trixie-backports](https://backports.debian.org/Instructions/)。
+- 切换应用模式会重启桌面。临时模式使用独立的临时资料，不会删除之前保存的资料。切回保留模式可再次使用原有资料。网站或 Telegram 仍可能要求重新登录。
+
+### 从网页清空资料
+
+点左侧小箭头，滚动到清理选项。**每项都会再次要求确认，默认取消。清空操作不可撤销。** 即使当前使用临时模式，也会删除所选应用原先保存的持久资料。
+
+| 操作 | 范围 |
+| --- | --- |
+| 清空 Telegram 资料 | 关闭客户端，删除 VPS 上该客户端的登录和本地缓存，保留云端聊天 |
+| 清空 Chrome 资料 | 关闭浏览器，清除本项目浏览器目录里的登录信息、历史、书签、默认下载和其他资料 |
+| 清空所有资料 | 执行上面两项，桌面和终端继续运行 |
+| 重启并清空所有会话 | 清除两款应用资料，再结束所有桌面连接、终端和正在运行的应用，自动重连新桌面 |
+
+以上操作保留访问目录、密码、证书和应用设置，不会重启 VPS，也不会删除手动保存到项目资料目录以外的文件、系统日志或云端资料。请先备份重要文件。
+
+### 终端和 root 权限
+
+桌面上的 xterm 以普通账号 `dchrome-term` 运行，输入的命令在 VPS 本机执行。安装时单独询问免密授权，之后可在菜单 **12** 开关。开启后在终端执行 `sudo su` 即可获得 root 权限。关闭授权会重启终端服务并结束当前终端会话。
+
+**请通过独立的 SSH 连接维护系统、更新程序或修改权限。** Chromium、终端和 Telegram 虽然使用不同账号，但共享同一 [X11 显示](https://manpages.debian.org/trixie/xserver-common/Xserver.1.en.html)。同一桌面程序可以影响其他窗口的输入和操作。开启免密授权意味着也要信任桌面上运行的程序。终端命令历史、sudo 记录、root 历史和系统审计日志由系统及 Shell 配置管理。
+
+### 复制粘贴
+
+- **本机到远程**　在本机复制文字，选中远程输入框，按 `Ctrl+V`，macOS 用 `⌘V`。也可以用「输入文字」面板粘贴中文。
+- **远程到本机**　在 Chromium 等图形应用中选中文字，按 `Ctrl+C` 或 `⌘C`，或点「复制到本机」。只选中文字不会改写本机剪贴板。终端中的 `Ctrl+C` 通常会中断前台命令，使用时请留意。
+- 只传输纯文本，包括中文和表情。快捷粘贴单次上限 120 KiB，不轮询本地剪贴板。遇到权限限制时，可从弹窗手动复制。
 
 ## 可选的 Cloudflare WARP 出口
 
-默认关闭。选择开启前请阅读 [Cloudflare 应用条款](https://www.cloudflare.com/application/terms/)。脚本使用 [Cloudflare 官方 Linux 软件源](https://pkg.cloudflareclient.com/) 及其[本地代理模式](https://developers.cloudflare.com/warp-client/warp-modes/)，在 Debian 13 的 amd64 或 arm64 系统上安装客户端。需要 VPS 允许 MASQUE 使用 UDP。
+默认关闭。启用前请阅读 [Cloudflare 应用条款](https://www.cloudflare.com/application/terms/)。脚本使用 [Cloudflare 官方 Linux 软件源](https://pkg.cloudflareclient.com/) 和[本地代理模式](https://developers.cloudflare.com/warp-client/warp-modes/)，支持 Debian 13 amd64 和 arm64，需要 VPS 允许 MASQUE 使用 UDP。
 
-- Chromium 只使用 `127.0.0.1:40000` 上的 SOCKS5 代理，目标域名交由代理解析。此端口仅供本机使用，不要对外开放。SSH、网页入口和其他程序的默认路由保持不变。
-- 浏览器账号的其他 IP 连接会被阻断，不支持代理转发的 UDP 流量也会被拦截。WARP 中断时浏览器无法联网，不会切换到 VPS 直连。部分依赖 WebRTC 或 UDP 的功能可能不可用。
-- 安装时和浏览器服务启动前会通过代理访问 [Cloudflare 检测页](https://www.cloudflare.com/cdn-cgi/trace)，仅在返回 `warp=on` 或 `warp=plus` 后放行。连接失败可用 `warp-cli status` 和 `debian-chrome warp-status` 排查，再执行 `debian-chrome restart`。
-- 若机器已有 Cloudflare 客户端，脚本仅复用已通过验证的本地 WARP 代理，不接管已有配置。通过菜单关闭 WARP 或卸载时，会停止并禁用由本项目安装的 WARP 服务，保留官方软件包、APT 源和注册信息。
+- **WARP 只用于从本桌面 Chromium 图标启动的浏览器。** 终端和 Telegram 使用各自的系统账号，通过 VPS 直连。在其他账号下自行启动的程序不受该规则保护。SSH 和桌面访问入口也沿用原路由。
+- 启用后，启动 Chromium 时会通过 `127.0.0.1:40000` 的 SOCKS5 代理访问 [Cloudflare 检测页](https://www.cloudflare.com/cdn-cgi/trace)，仅在返回 `warp=on` 或 `warp=plus` 后启动浏览器。此端口只供本机使用，请勿对外开放。
+- 目标域名由代理解析。浏览器账号的其他 IP 连接会被阻断，WARP 中断时不会切换到 VPS 直连。部分依赖 UDP 或 WebRTC 的功能可能不可用。出现问题可运行 `warp-cli status` 和 `debian-chrome warp-status`，在菜单 **5** 选 **1** 重试或选 **2** 切回 VPS 直连。
+- 已安装 Cloudflare 客户端时，脚本仅复用验证通过的本地 WARP 代理。关闭 WARP 或卸载时，会停止并禁用本项目安装的 WARP 服务，保留软件包、APT 源和注册信息。
 
 ## 管理菜单
 
-在 VPS 上以 root 身份运行以下命令。普通用户请使用 `sudo debian-chrome`。
+在 VPS 的 SSH 终端以 root 身份运行 `debian-chrome`，普通用户运行 `sudo debian-chrome`。菜单顶部显示当前地址、服务状态和设置，默认隐藏密码。输入编号并回车即可操作。
 
-```bash
-debian-chrome
-```
-
-菜单顶部显示当前地址、服务状态和各项设置，默认隐藏密码。输入数字并按回车即可操作。保存后自动回到菜单，无需重装。
-
-| 编号 | 操作 | 生效方式 |
+| 编号 | 操作 | 说明 |
 | --- | --- | --- |
-| 1 | 修改浏览器 UA | 选择 Windows、macOS、Linux 或原生 Chromium，确认后重建浏览会话 |
-| 2 | 修改访问端口 | 输入新端口，回车随机选择，输入 0 返回。记得调整防火墙和云安全组 |
-| 3 | 修改访问密码 | 隐藏输入两次，直接回车生成随机密码。新密码会显示在终端 |
-| 4 | 开启或关闭 HTTPS | 确认后使用新地址访问。首次开启会自动生成自签名证书 |
-| 5 | 管理 WARP | 开启、重试、关闭或检查实际出口 |
-| 6 | 查看地址和密码 | 显示完整凭据及 HTTPS 证书指纹 |
-| 7 / 8 / 9 | 查看状态、启动或停止、重启 | 停止或重启会清空当前会话 |
-| 10 | 一键更新 | 从 GitHub 获取最新版，保留配置、密码和证书。没有变化时不重启 |
+| 1 | 修改浏览器 UA | Windows、macOS、Linux 或原生 Chromium |
+| 2 | 修改访问端口 | 回车随机选择，输入 0 返回。记得调整云安全组和防火墙 |
+| 3 | 修改访问密码 | 隐藏输入两次，回车随机生成。终端会显示新密码 |
+| 4 | 切换 HTTPS | 首次开启时生成自签名证书 |
+| 5 | 管理 WARP | 开启、重试、关闭或检查出口 |
+| 6 | 查看地址和密码 | 显示完整凭据和证书指纹 |
+| 7 / 8 / 9 | 查看状态、启停、重启 | 停止或重启会结束当前桌面会话 |
+| 10 | 一键更新 | 保留原配置、密码、证书和持久资料。没有变化时不重启 |
 | 11 | 一键卸载 | 输入 `uninstall` 确认永久删除，直接回车取消 |
-| 0 | 退出菜单 | 正在运行的服务会继续运行 |
+| 12 | 开关终端免密 `sudo su` | 默认关闭。开启后所有登录者都能获得 root 权限 |
+| 13 | 管理 Telegram Desktop | 关闭、启用并保留登录、启用临时模式 |
+| 14 | 管理 Chromium 资料 | 1 保留，2 临时，3 临时无痕 |
+| 15 | 修改访问目录 | 输入自定义名称或回车随机生成。原入口失效，终端显示新地址 |
+| 0 | 退出菜单 | 不影响正在运行的服务 |
 
-修改端口、密码或 HTTPS 只会重启网页入口，已有网页连接会断开。请使用新地址或新密码重新连接，远程标签页会保留到会话超时。若服务原先已停止，设置会在下次启动时生效。
-
-修改 UA 或切换 WARP 需要重建浏览器，**请先保存当前工作**。首次开启 WARP 会安装所需的 Cloudflare 客户端及依赖。若验证失败，浏览器保持断网。进入菜单 5，选 1 重试，或选 2 明确切回 VPS 直连。
+修改目录、端口、密码或 HTTPS 只重启网页入口。已有连接会断开，请在桌面会话超时前用新地址或新密码重新连接。修改 UA、切换 WARP 或应用模式会重启桌面，**请先保存工作**。服务已停止时，设置在下次启动时生效。
 
 ### 更新与卸载
 
-**旧版菜单没有 10 和 11 时**，在 VPS 上以 root 身份运行下面的命令一次。适用于安装器已有 WARP 选项的版本，即使安装时没有启用 WARP 也能更新。请保留末尾的 `--update`，省略它会进入重装流程并重设密码。
+**首次从根地址版本更新时，程序会自动生成访问目录并显示完整地址。** 之后更新会一直保留该目录。请用 SSH 操作并保存新书签。
+
+已有安装可运行 `debian-chrome` 选 **10**，或直接执行 `debian-chrome update`。更新器通过 HTTPS 从 [GitHub main 分支](https://github.com/agueda3/debian-chrome/tree/main) 获取完整的 `install.sh`，核对文件大小、Git 对象编号、项目标识和 Bash 语法后以 root 权限运行。请仅在信任该仓库时使用。
+
+旧版菜单缺少更新选项或 GitHub API 限流时，可在 SSH 终端以 root 身份执行以下命令。适用于已有 WARP 选项的旧版，即使没有开启 WARP 也可更新。**请保留末尾的 `--update`**，省略它会进入重装流程并重设密码。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.sh -o debian-chrome-install.sh && bash debian-chrome-install.sh --update
 ```
 
-以后运行 `debian-chrome` 选 **10**，或直接执行 `debian-chrome update`。更新器通过 HTTPS 从 [GitHub main 分支](https://github.com/agueda3/debian-chrome/tree/main) 获取完整的 `install.sh`，核对文件大小、Git 对象编号、项目标识和 Bash 语法，再以 root 权限运行。请仅在信任该仓库时使用。GitHub API 限流时可稍后重试或使用上面的命令。
-
-- 更新只替换项目程序及服务文件，保留 `/etc/debian-chrome/` 中的 UA、端口、访问地址、HTTPS、WARP、密码、证书及密钥。不会重新注册 WARP 或升级 APT 软件包。
-- **请先保存当前工作。** 程序有变化时会重启正在运行的服务，清空临时标签页、登录状态和下载。已停止的服务保持停止。未发现变化或下载失败时不会打断会话。替换或启动检查失败时，更新器会尝试恢复旧程序，但无法恢复已关闭的标签页。
-- 如暂时不能断开会话，可把命令末尾的 `--update` 改成 `--update-menu`，仅刷新菜单和相关脚本，不重启服务。之后可选 10 检查完整更新。
-- 卸载选 **11**，或执行 `debian-chrome uninstall`。输入 `uninstall` 确认后会删除项目的服务、本地专用账号、网络规则、程序、配置、密码和证书。通过 APT 安装的依赖、WARP 软件包、软件源和注册信息会保留。
+- 更新会补齐缺少的依赖，保留 `/etc/debian-chrome/` 中的配置、密码、证书和密钥，以及应用的持久资料。程序有变化时重启正在运行的服务，已停止的服务保持停止。下载失败或没有变化时不会打断会话。
+- 更新前请保存工作，更新后刷新本地页面。替换或启动检查失败时，更新器会尝试恢复旧程序，但无法恢复已结束的会话。需要暂缓重启时，可把 `--update` 换成 `--update-menu`，仅刷新菜单及相关脚本，稍后再选 **10** 完成升级。
+- **卸载会永久删除持久资料。** 选 **11** 或运行 `debian-chrome uninstall`，输入 `uninstall` 确认。卸载会移除 `/var/lib/debian-chrome-browser` 和 `/var/lib/debian-chrome-telegram`、专用账号、免密授权、服务、网络规则、程序、配置、密码和证书。通过 APT 安装的软件包会保留。
 
 ### 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `debian-chrome` | 打开交互式管理菜单 |
-| `debian-chrome ua` / `port` / `password` / `ssl` / `warp` | 直接进入对应设置，例如 `debian-chrome port` |
+| `debian-chrome ua` / `port` / `password` / `ssl` / `warp` / `admin` | 直接进入相应设置，例如 `debian-chrome port` |
 | `debian-chrome info` | 查看地址、密码、UA 和证书指纹 |
-| `debian-chrome status` | 查看网页服务和浏览器的运行状态 |
-| `debian-chrome warp-status` | 检查所配置的 WARP 出口能否通过 Cloudflare 验证 |
-| `debian-chrome restart` | 结束当前会话并启动全新的浏览器 |
-| `debian-chrome reset-password` | 生成新密码并重启网页入口，断开原有连接 |
-| `debian-chrome stop` / `debian-chrome start` | 停止或启动两个服务 |
-| `debian-chrome logs` | 查看系统记录的服务启停和故障状态 |
-| `debian-chrome update` | 从 GitHub 更新，保留设置和凭据 |
-| `debian-chrome uninstall` | 确认后删除本项目的服务、账号、配置、证书和网络规则，保留 APT 软件包 |
+| `debian-chrome path` / `telegram` / `storage` | 直接修改入口目录、Telegram 或 Chromium 资料设置 |
+| `debian-chrome status` | 查看网页入口、桌面和终端的状态 |
+| `debian-chrome warp-status` | 验证 WARP 出口 |
+| `debian-chrome restart` | 结束当前会话并启动新桌面 |
+| `debian-chrome reset-password` | 生成新密码并重启网页入口 |
+| `debian-chrome stop` / `debian-chrome start` | 停止或启动服务 |
+| `debian-chrome logs` | 查看服务启停和故障记录 |
 
-日常修改请使用管理菜单。**完整重装会清空会话并重设密码。** 自签名证书有效期为一年，证书到期前七天内或到期后重新开启 HTTPS 会生成新证书，请重新核对指纹。
-
-下载脚本后可使用参数跳过交互。例如指定 Linux UA、端口 12345 和 HTTPS，其他参数使用默认值。
-
-```bash
-bash debian-chrome-install.sh --defaults --ua linux --port 12345 --ssl yes
-```
-
-可用参数为 `--ua windows|macos|linux|native`、`--port random|端口号`、`--ssl yes|no`、`--warp yes|no`、`--host IP` 和 `--defaults`。使用 `--defaults` 时自动生成密码。若要非交互式开启 WARP，请在阅读并同意 Cloudflare 条款后加上 `--warp yes --accept-warp-terms`。自定义密码只在交互终端输入，避免写入命令历史。
-
-### Cloudflare 真人验证反复出现
-
-1. 保存工作后，在管理菜单选 **1 → 4 → y**，让 Chromium 使用自身的 User-Agent。前三个选项都会改写 UA，包括 Linux。[Cloudflare 的浏览器兼容性说明](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)建议在排查时关闭 UA 覆盖。更新不会替你修改当前选择。
-2. 在**远程 Chromium 的地址栏**打开 [Cloudflare 官方兼容性检查](https://debug.challenges.cloudflare.com/)。确认 Chromium 已通过 Debian APT 更新，站点允许 JavaScript 和 Cookie。验证过程中保持同一会话和网络出口。重建无痕会话会清空之前的 Cookie，网站可能再次要求验证。
-3. 如果正在使用 WARP，可在菜单选 **5 → 3** 检查出口。只有愿意让网站看到 VPS 的直连 IP 时，才考虑关闭 WARP 后重新测试。WARP 连通不代表网站会放行。
-4. 如果仍然循环，请记录页面显示的错误码和 Ray ID，联系网站管理员。参阅 [Cloudflare 验证循环排查](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/)。仅凭等待验证的画面无法确定原因。
+自签名证书有效期为一年。到期前七天内或到期后重新开启 HTTPS 会生成新证书，请重新核对指纹。
 
 ## 隐私与使用范围
 
-- **仅供个人使用。** 使用同一密码连接的设备共享同一个画面，可以读取和操作已登录的网页。HTTP Basic 登录信息可能被本地浏览器缓存，建议使用本地无痕窗口，用完后关闭所有相关窗口。
-- 远程 Chromium 以无痕模式启动，使用独立的临时用户目录。关闭本地标签页后可短时间重连，全部客户端断开约 10 分钟后自动重建会话。关闭远程最后一个浏览器窗口或执行 `debian-chrome restart` 会提前重建。会话中的下载也会随之丢失。
-- 本项目不记录浏览网址、按键、剪贴板内容或屏幕画面。HTTP 访问日志及浏览器和网关进程的标准输出、错误日志均关闭。服务启停及故障状态仍由 systemd 维护。脚本不会清除系统已有日志，也无法控制操作系统审计、VPS 服务商、Cloudflare、DNS 或网站自己的记录。
-- 本地设备仍可能保留远程入口地址、认证缓存、剪贴板历史及终端输出。请使用本地无痕窗口并注意剪贴板同步。登录网站账号仍然会暴露身份。UA 跟随已安装 Chromium 的主版本，仅切换传统 User-Agent 字符串，系统平台、字体和 [Client Hints](https://developer.chrome.com/docs/privacy-security/user-agent-client-hints) 等信号仍可能显示 Linux。
-- 可以访问 VPS 网络能够访问、且兼容 Chromium 的公网网站。站点本身的访问限制、DRM、验证码等仍然有效。远程画面支持鼠标、触摸和键盘，当前不转发声音、摄像头、麦克风或本地文件。
-- 使用独立的低权限账号并保留 Chromium 沙箱。服务与宿主机共用内核，建议使用单独的 VPS，避免与敏感数据或管理服务混用。
+- 远程桌面与 VPS 共用系统。建议使用独立 VPS，避免与敏感服务混用。HTTP Basic 凭据可能被本地浏览器缓存。建议使用本地无痕窗口，结束后关闭所有相关窗口。注意本机剪贴板历史和同步设置。
+- 项目不主动记录屏幕、按键和剪贴板内容。持久模式会在 VPS 上保留应用资料。系统日志、终端历史、服务商、DNS、Cloudflare 和网站自己的记录不受桌面会话清理影响。
+- 原生模式使用 Chromium 自身的 UA。其他三种选项按已安装的 Chromium 主版本改写传统 User-Agent 字符串。平台、字体和 [Client Hints](https://developer.chrome.com/docs/privacy-security/user-agent-client-hints) 仍可能显示 Linux。登录账号也会暴露身份。
+- 可访问 VPS 网络能够访问且兼容 Chromium 的公网网站。站点的访问限制、DRM 和验证码仍然有效。桌面支持鼠标、触摸和键盘，暂不转发声音、摄像头、麦克风或本机文件。
 
 ## 架构与排查
 
-`本地浏览器 → HTTPS / WSS → Python aiohttp → Unix 套接字 → TigerVNC + Openbox + Chromium`
+`本地浏览器 → HTTPS / WSS → Python aiohttp → Unix 套接字 → TigerVNC + Openbox 桌面`
 
-noVNC、Chromium 和依赖通过 Debian APT 安装。登录保护覆盖客户端文件和 WebSocket。TigerVNC 只使用本机 Unix 套接字，无需开放 5900、6080 等端口。密码和证书保存在仅 root 可访问的 `/etc/debian-chrome/`，网页服务通过 systemd 凭据读取。
+登录保护覆盖客户端文件和 WebSocket。TigerVNC 只使用本机 Unix 套接字，无需开放 5900、6080 等端口。密码和证书保存在仅 root 可访问的 `/etc/debian-chrome/`，网页入口通过 systemd 凭据读取。
 
-浏览器运行时使用独立的 `inet debian_chrome` nftables 表，仅限制 `dchrome` 账号的出站流量。直连模式允许向系统指定的 DNS 服务器查询，阻止通过回环接口和常见私网、链路本地网段访问内网服务或云元数据。WARP 模式仅允许连接指定的本地代理。手工清空防火墙规则或更换系统 DNS 后，执行 `debian-chrome restart` 重新加载。请及时安装 Debian 安全更新并重启服务以使用新版 Chromium。
+Chromium 保留沙箱。专用 nftables 表 `inet debian_chrome` 限制浏览器账号的出站流量。直连模式允许系统指定的 DNS 查询，阻止访问回环接口、常见私网及链路本地网段。WARP 模式只允许连接指定的本地代理。手工清空防火墙规则或更换 DNS 后，可执行 `debian-chrome restart` 重新加载。请及时安装 Debian 安全更新。
 
-- **连接超时**　先执行 `debian-chrome status` 和 `debian-chrome info` 核对地址、协议和端口，再检查云安全组、防火墙及 NAT 映射。
-- **页面持续重连**　执行 `debian-chrome logs`，确认两项服务均已启动。使用代理时需要完整转发同源的 `/ws` WebSocket 请求，建议先用安装器给出的地址直连。
-- **沙箱或 nftables 检查失败**　部分受限容器缺少内核能力。请使用支持用户命名空间和 nftables 的完整虚拟机，保留浏览器沙箱。
+- **连接超时**　运行 `debian-chrome status` 和 `debian-chrome info` 核对地址、协议和端口，检查云安全组、防火墙和 NAT 映射。
+- **画面持续重连**　运行 `debian-chrome logs` 检查服务状态。使用反向代理时须完整转发同源的 `/<访问目录>/ws` WebSocket 请求，不能去掉目录前缀。可先用安装器给出的地址直连排查。
+- **沙箱或 nftables 检查失败**　部分容器缺少内核能力。请使用支持非特权用户命名空间和 nftables 的完整虚拟机。
+
+### Cloudflare 真人验证反复出现
+
+1. 如已改写 UA，保存工作后在管理菜单选 **1 → 4 → y**，改用原生 Chromium。参见 [Cloudflare 浏览器兼容性说明](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)。
+2. 在远程 Chromium 打开 [Cloudflare 兼容性检查](https://debug.challenges.cloudflare.com/)。确认浏览器已更新，站点允许 JavaScript 和 Cookie。验证期间保持同一会话和网络出口。
+3. 使用 WARP 时，可选 **5 → 3** 检查出口。只有愿意向网站暴露 VPS 直连 IP 时，才考虑关闭 WARP。若仍反复验证，请记录页面错误码和 Ray ID，联系网站管理员。参阅 [Cloudflare 验证循环排查](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/)。
 
 ## 修改和测试
 
-`src/` 包含安装逻辑、服务脚本和网页网关，`web/` 是客户端。修改源码后需要重新生成并一起提交独立的 `install.sh`。构建只需 Python 3，测试在 Debian 13 上使用 `python3-aiohttp` 和 `shellcheck`。
+`src/` 包含安装逻辑、服务脚本和网页网关，`web/` 是客户端，`extension/` 是 Chromium 右键翻译扩展。修改源码后需要重新生成并一起提交独立的 `install.sh`。构建只需 Python 3，测试在 Debian 13 上使用 `python3-aiohttp` 和 `shellcheck`。检查 JavaScript 语法还需要 Node.js。
 
 ```bash
 python3 build.py
 python3 build.py --check
 bash -n install.sh
 shellcheck -x install.sh src/*.sh tests/*.sh
+node --check web/client.js
+node --check extension/translate.js
+node --test tests/translation.cjs
 bash tests/options.sh
 bash tests/settings.sh
 bash tests/update.sh
 python3 -m unittest discover -s tests -v
 ```
 
-另有 [管理菜单集成测试](tests/menu-smoke.sh)，只用于临时虚拟机。它会更改密码和端口、切换 HTTP 与 HTTPS 并清空浏览会话。请勿在日常 VPS 上执行。
+另有[管理菜单集成测试](tests/menu-smoke.sh)，只适用于临时虚拟机。该测试会更改密码和端口、切换 HTTP 与 HTTPS 并重建会话。请勿在日常 VPS 上执行。

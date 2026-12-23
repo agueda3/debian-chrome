@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "右键翻译为简体中文",
+  "version": "1.0.0",
+  "description": "仅在点击右键翻译菜单时，将网页地址或选中文字发送给 Google 翻译，并在新标签页打开结果。请勿提交含有敏感信息的网址或文字。",
+  "permissions": ["contextMenus"],
+  "background": {
+    "service_worker": "translate.js"
+  }
+}

@@ -5,6 +5,7 @@
   background: #10151e;
   --surface: #1b2230;
   --accent: #91e7d6;
+  --danger: #ff9c9c;
   --border: 1px solid #ffffff26;
 }
 * { box-sizing: border-box; }
@@ -58,6 +59,7 @@ button:disabled { cursor: default; opacity: .45; }
 svg {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -92,18 +94,37 @@ svg {
   border: var(--border);
   border-radius: 14px;
   box-shadow: 0 8px 32px #0004;
+  max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow: auto;
+  overscroll-behavior: contain;
 }
-#menu { padding: 6px; }
-#menu > * { display: flex; width: 100%; justify-content: flex-start; }
+#menu { padding: 6px; max-width: calc(100vw - 50px); }
+#menu > :is(button, a) { display: flex; width: 100%; justify-content: flex-start; }
 #menu svg { color: var(--accent); }
+#menu hr { border: 0; border-top: var(--border); margin: 6px 10px; }
+#menu :is([data-clear="all"], [data-clear="restart"]), #clear-dialog strong { color: var(--danger); }
+#menu :is([data-clear="all"], [data-clear="restart"]) svg { color: inherit; }
 @media (pointer: coarse) {
   #toggle { width: 32px; height: 56px; }
-  #menu > * { min-height: 46px; }
+  #menu > :is(button, a), dialog button { min-height: 46px; }
 }
 dialog { width: min(416px, 94vw); padding: 22px; }
 dialog::backdrop { background: #080f1c80; }
+#clear-dialog[open] { display: flex; flex-direction: column; }
+#clear-details { overflow: auto; overscroll-behavior: contain; }
+#clear-details p { margin: 8px 0; }
+#clear-details ul { margin: 12px 0; padding-left: 20px; }
+#clear-details li + li { margin-top: 6px; }
+#clear-confirm { color: #371014; background: var(--danger); font-weight: 600; }
+#clear-confirm:enabled:hover { background: #ffb1b1; }
+#clear-result { margin-top: 12px; }
+@media (max-width: 420px), (max-height: 460px) {
+  #clear-dialog { padding: 16px; }
+  #clear-details { line-height: 1.4; }
+  #clear-details ul { margin: 8px 0; }
+  #clear-dialog footer { margin-top: 10px; flex-wrap: wrap; }
+}
 textarea {
   display: block;
   width: 100%;

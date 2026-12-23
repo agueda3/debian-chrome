@@ -1,5 +1,5 @@
-import RFB from '/core/rfb.js';
-import Key from '/core/input/keysym.js';
+import RFB from './core/rfb.js';
+import Key from './core/input/keysym.js';
 
 const byId = id => document.getElementById(id);
 const tools = byId('tools');
@@ -12,7 +12,11 @@ const fullscreen = byId('fullscreen');
 const screen = byId('screen');
 const selection = byId('selection');
 const selected = byId('selected');
-const url = new URL('/ws', location.href);
+const clearDialog = byId('clear-dialog');
+const clearCancel = byId('clear-cancel');
+const clearConfirm = byId('clear-confirm');
+const clearResult = byId('clear-result');
+const url = new URL('./ws', location.href);
 url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
 let remote;
@@ -21,30 +25,35 @@ let pendingCopy;
 let noticeTimer;
 
 function connect() {
-  byId('message').textContent = '正在连接远程浏览器';
+  byId('message').textContent = '正在连接远程桌面';
   byId('spinner').hidden = false;
   byId('hint').textContent = '';
+  byId('retry').hidden = true;
   try {
     remote = new RFB(screen, url.href);
   } catch {
     disconnected();
     return;
   }
-  remote.scaleViewport = true;
-  remote.resizeSession = true;
-  remote.background = '#10151e';
-  remote.addEventListener('clipboard', event => pendingCopy?.(event.detail.text));
-  const timeout = setTimeout(() => remote.disconnect(), 20000);
-  remote.addEventListener('connect', () => {
+  const session = remote;
+  session.scaleViewport = true;
+  session.resizeSession = true;
+  session.background = '#10151e';
+  session.addEventListener('clipboard', event => {
+    if (session === remote) pendingCopy?.(event.detail.text);
+  });
+  const timeout = setTimeout(() => session.disconnect(), 20000);
+  session.addEventListener('connect', () => {
     clearTimeout(timeout);
+    if (remote !== session) return;
     failures = 0;
     byId('connection').hidden = true;
     tools.hidden = false;
     remote.focus();
   });
-  remote.addEventListener('disconnect', () => {
+  session.addEventListener('disconnect', () => {
     clearTimeout(timeout);
-    disconnected();
+    if (remote === session) disconnected();
   });
 }
 
@@ -53,15 +62,17 @@ function disconnected() {
   pendingCopy?.(null);
   selection.close();
   editor.close();
+  if (!clearConfirm.disabled) clearDialog.close();
   setMenu(false);
   tools.hidden = true;
   byId('connection').hidden = false;
   byId('spinner').hidden = true;
-  byId('message').textContent = '远程连接已断开';
+  byId('message').textContent = '远程桌面连接已断开';
   byId('retry').hidden = false;
-  const delay = [2, 4, 8, 16][failures++];
-  if (delay) {
-    byId('hint').textContent = `${delay} 秒后自动重连`;
+  const delay = [1, 2, 3, 5, 8][Math.min(failures++, 4)];
+  // A fresh desktop with WARP checks can take up to 210 seconds to start.
+  if (failures <= 32) {
+    byId('hint').textContent = `正在等待远程桌面就绪，${delay} 秒后自动重连`;
     setTimeout(connect, delay * 1000);
   } else {
     byId('hint').textContent = '请检查网络和服务器状态后重试。';
@@ -80,10 +91,14 @@ tools.addEventListener('keydown', event => {
   if (event.key === 'Escape') setMenu(false);
 });
 
-function ctrl(key, code) {
-  remote.sendKey(Key.XK_Control_L, 'ControlLeft', true);
+function shortcut(modifier, modifierCode, key, code) {
+  remote.sendKey(modifier, modifierCode, true);
   remote.sendKey(key, code);
-  remote.sendKey(Key.XK_Control_L, 'ControlLeft', false);
+  remote.sendKey(modifier, modifierCode, false);
+}
+
+function ctrl(key, code) {
+  shortcut(Key.XK_Control_L, 'ControlLeft', key, code);
 }
 
 function notify(message) {
@@ -181,6 +196,14 @@ selection.onclose = () => {
   remote?.focus();
 };
 
+byId('desktop').onclick = () => {
+  setMenu(false);
+  shortcut(Key.XK_Super_L, 'MetaLeft', Key.XK_d, 'KeyD');
+};
+byId('switch-window').onclick = () => {
+  setMenu(false);
+  shortcut(Key.XK_Alt_L, 'AltLeft', Key.XK_Tab, 'Tab');
+};
 byId('address').onclick = () => {
   setMenu(false);
   ctrl(Key.XK_l, 'KeyL');
@@ -189,6 +212,10 @@ byId('address').onclick = () => {
 byId('enter').onclick = () => {
   setMenu(false);
   remote.sendKey(Key.XK_Return, 'Enter');
+};
+byId('ime').onclick = () => {
+  setMenu(false);
+  ctrl(Key.XK_space, 'Space');
 };
 byId('paste').onclick = () => {
   setMenu(false);
@@ -204,6 +231,81 @@ text.oninput = () => { send.disabled = !text.value; };
 send.onclick = () => {
   paste(text.value);
   editor.close();
+};
+
+for (const button of menu.querySelectorAll('[data-clear]')) {
+  button.onclick = () => {
+    setMenu(false);
+    pendingCopy?.(null);
+    const scope = button.dataset.clear;
+    const restart = scope === 'restart';
+    clearDialog.dataset.scope = scope;
+    byId('clear-title').textContent = button.textContent.trim() + '？';
+    byId('clear-action').textContent = restart
+      ? '将断开所有桌面连接，结束全部终端会话，关闭运行中的桌面应用，并清空以下应用在这台 VPS 上的持久和临时资料。'
+      : '将关闭以下应用，删除它们在这台 VPS 上的持久资料和临时资料。';
+    byId('clear-preserved').textContent = restart
+      ? 'VPS 本身不会重启。页面将自动重连新桌面。Telegram 云端消息、VPS 上的其他文件、桌面密码和配置会保留。'
+      : '保留 Telegram 云端消息、VPS 上的其他文件、终端、桌面密码和配置。';
+    byId('browser-data').hidden = scope === 'telegram';
+    byId('telegram-data').hidden = scope === 'browser';
+    byId('clear-details').hidden = false;
+    clearResult.textContent = '';
+    clearCancel.textContent = '取消';
+    clearConfirm.textContent = restart ? '确认清空并重启' : '确认清空';
+    clearConfirm.hidden = false;
+    clearConfirm.disabled = false;
+    clearDialog.showModal();
+    byId('clear-details').scrollTop = 0;
+  };
+}
+
+clearCancel.onclick = () => clearDialog.close();
+clearDialog.onclose = () => remote?.focus();
+clearDialog.oncancel = event => {
+  // Closing the dialog cannot cancel a deletion already sent to the server.
+  if (clearCancel.disabled) event.preventDefault();
+};
+clearConfirm.onclick = async () => {
+  if (!clearDialog.open || clearConfirm.disabled || !remote) return;
+  const scope = clearDialog.dataset.scope;
+  clearCancel.disabled = clearConfirm.disabled = true;
+  clearResult.textContent = '正在清空资料…';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  let status;
+  try {
+    const response = await fetch('./clear', {
+      method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      referrerPolicy: 'origin',
+      headers: {'Content-Type': 'application/json', 'X-Debian-Chrome': 'clear'},
+      body: JSON.stringify({scope}),
+      signal: controller.signal,
+    });
+    status = response.status;
+  } catch {
+    // A lost response leaves the outcome unknown. Never retry automatically.
+  } finally {
+    clearTimeout(timeout);
+  }
+  byId('clear-title').textContent = byId('clear-title').textContent.slice(0, -1);
+  byId('clear-details').hidden = true;
+  if (status === 204) {
+    clearResult.textContent = scope === 'restart'
+      ? '已清空两款应用的本地资料。页面会自动重连新桌面。'
+      : '已清空所选应用在这台 VPS 上的资料。';
+  } else if (status === 409) {
+    clearResult.textContent = '服务正忙，请稍后再试。';
+  } else {
+    clearResult.textContent = '无法确认清理是否完成。请检查连接和应用资料后再试。';
+  }
+  clearConfirm.hidden = true;
+  clearCancel.disabled = false;
+  clearCancel.textContent = '关闭';
+  clearCancel.focus();
 };
 
 fullscreen.hidden = !document.fullscreenEnabled;

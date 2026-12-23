@@ -11,7 +11,7 @@ fi
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash LC_ALL=C.UTF-8
 umask 077
 cd /etc/debian-chrome
-[[ -f managed && -s password && -s config && -x /usr/local/sbin/debian-chrome ]]
+[[ -f managed && -s password && -s config && -s access-path && -x /usr/local/sbin/debian-chrome ]]
 grep -qx 'VERSION_ID="13"' /etc/os-release
 
 setting() { sed -n "s/^$1=//p" config; }
@@ -28,7 +28,10 @@ step='initial installation'
 original_port=$(setting PORT)
 original_host=$(setting HOST)
 port=$original_port
-ua=windows
+original_ua=$(setting UA)
+ua=$original_ua
+original_path=$(<access-path)
+expected_path=$original_path
 tls=yes
 expected_password=$(<password)
 pid=$(session_pid)
@@ -39,8 +42,10 @@ verify() {
     [[ $(setting HOST) == "$original_host" && $(setting WARP) == no ]]
     [[ $(setting UA) == "$ua" && $(setting PORT) == "$port" && $(setting TLS) == "$tls" ]]
     [[ $(<password) == "$expected_password" && $(stat -c %a password) == 600 ]]
+    [[ $(<access-path) == "$expected_path" && $(stat -c %a access-path) == 600 ]]
     systemctl is-active --quiet debian-chrome
     systemctl is-active --quiet debian-chrome-session
+    systemctl is-active --quiet debian-chrome-terminal
     current=$(session_pid)
     [[ $current =~ ^[1-9][0-9]*$ ]]
     if [[ $1 == rebuilt ]]; then
@@ -50,8 +55,8 @@ verify() {
     fi
     pid=$current
     if [[ $tls == yes ]]; then scheme=https; fi
-    # Keep credentials out of argv, environment variables, logs and tracebacks.
-    python3 -I - "$scheme://127.0.0.1:$port/" 3<<<"${2:-}" 2>/dev/null <<'PY'
+    # Pass the previous password and directory privately, outside argv and logs.
+    python3 -I - "$scheme://127.0.0.1:$port/" 3<<<"${2:-}" 4<<<"${3:-}" 2>/dev/null <<'PY'
 import asyncio
 import os
 from pathlib import Path
@@ -61,14 +66,27 @@ from aiohttp import BasicAuth, ClientSession, ClientTimeout
 from yarl import URL
 
 async def check():
-    url = sys.argv[1]
+    base = sys.argv[1]
+    directory, = Path("access-path").read_text(encoding="ascii").splitlines()
+    assert directory and "/" not in directory
+    url = base + directory + "/"
     previous = os.fdopen(3, encoding="utf-8").read().rstrip("\n")
+    old_dir = os.fdopen(4, encoding="utf-8").read().rstrip("\n")
     password = Path("password").read_text(encoding="utf-8").rstrip("\n")
     auth = BasicAuth("chrome", password, encoding="utf-8")
     async with ClientSession(timeout=ClientTimeout(total=8)) as client:
+        blocked = [base]
+        if old_dir:
+            blocked.append(base + old_dir + "/")
+        for target in blocked:
+            for credential in (None, auth):
+                async with client.get(target, auth=credential, ssl=False, allow_redirects=False) as response:
+                    assert response.status == 403 and "WWW-Authenticate" not in response.headers
         for credential, expected in [(None, 401), (BasicAuth("chrome", previous, encoding="utf-8"), 401), (auth, 200)]:
             async with client.get(url, auth=credential, ssl=False, allow_redirects=False) as response:
                 assert response.status == expected
+                if expected == 401:
+                    assert response.headers.get("WWW-Authenticate", "").startswith("Basic ")
         async with client.ws_connect(url + "ws", auth=auth, origin=str(URL(url).origin()), ssl=False) as ws:
             header = b""
             while len(header) < 12:
@@ -83,11 +101,12 @@ PY
 restore_on_failure() {
     local rc=$?
     if ((rc == 0)); then return; fi
-    echo "FAIL  $step. Attempting to restore HTTPS, port and UA." >&2
+    echo "FAIL  $step. Attempting to restore HTTPS, port, UA and access path." >&2
     set +e
     if [[ $(setting TLS) == no ]]; then menu 4 y; fi
+    if [[ $(<access-path) != "$original_path" ]]; then menu 15 "/$original_path/"; fi
     if [[ $(setting PORT) != "$original_port" ]]; then menu 2 "$original_port"; fi
-    if [[ $(setting UA) != windows ]]; then menu 1 1 y; fi
+    if [[ $(setting UA) != "$original_ua" ]]; then menu 1 "$original_ua" y; fi
     exit "$rc"
 }
 
@@ -122,10 +141,16 @@ expected_password="菜单测试: $(openssl rand -hex 16)!"
 menu 3 "$expected_password" "$expected_password"
 verify same "$previous"
 
+switch_ua() {
+    local expected=same
+    if [[ $ua != "$1" ]]; then expected=rebuilt; fi
+    ua=$1
+    menu 1 "$2" y
+    verify "$expected"
+}
+
 step='macOS UA'
-ua=macos
-menu 1 2 y
-verify rebuilt
+switch_ua macos 2
 
 step='random password'
 previous=$expected_password
@@ -147,29 +172,47 @@ menu 4 y
 verify same
 
 step='Linux UA'
-ua=linux
-menu 1 3 y
-verify rebuilt
+switch_ua linux 3
 
 step='native Chromium UA'
-ua=native
-menu 1 4 y
-verify rebuilt
+switch_ua native 4
+step='desktop input method'
+nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
+    --setuid="$(id -u dchrome)" -- fcitx5-remote --check >/dev/null
+pgrep -xu dchrome fcitx5 >/dev/null
+echo "PASS  $step"
+step='launch Chromium with native UA'
+# A fresh session opens the desktop. Start Chromium with its desktop icon.
+nsenter -t "$(pgrep -u dchrome -xo Xtigervnc)" -m -e --setgid="$(id -g dchrome)" \
+    --setuid="$(id -u dchrome)" -- xdotool mousemove 72 54 click 1
 python3 -I - <<'PY'
 from pathlib import Path
 import pwd
+import time
 
 uid = pwd.getpwnam("dchrome").pw_uid
-commands = []
-for process in Path("/proc").glob("[0-9]*"):
-    try:
-        if process.stat().st_uid == uid and (process / "exe").resolve().name == "chromium":
-            commands.append((process / "cmdline").read_bytes())
-    except FileNotFoundError:
-        pass
-assert any(b"--incognito" in cmd for cmd in commands)
-assert not any(b"--user-agent=" in cmd for cmd in commands)
+desktop = Path("desktop.conf")
+private = not desktop.exists() or "CHROME_PERSIST=private" in desktop.read_text(encoding="utf-8").splitlines()
+for _ in range(80):
+    browsers = []
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if process.stat().st_uid == uid and (process / "exe").resolve().name == "chromium":
+                args = (process / "cmdline").read_bytes().split(b"\0")
+                if any(arg.startswith(b"--user-data-dir=") for arg in args) and not any(
+                        arg.startswith(b"--type=") for arg in args):
+                    browsers.append(args)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    if browsers:
+        break
+    time.sleep(0.5)
+assert browsers
+for args in browsers:
+    assert (b"--incognito" in args) == private
+    assert not any(arg.partition(b"=")[0] == b"--user-agent" for arg in args)
 PY
+echo "PASS  $step"
 
 step='restore original port'
 alternate_port=$port
@@ -178,8 +221,30 @@ menu 2 "$port"
 verify same
 [[ -z $(ss -H -ltn "sport = :$alternate_port") ]]
 
-step='restore Windows UA'
-ua=windows
-menu 1 1 y
-verify rebuilt
+step='Windows UA'
+switch_ua windows 1
+if [[ $ua != "$original_ua" ]]; then
+    step='restore original UA'
+    switch_ua "$original_ua" "$original_ua"
+fi
+
+step='custom access path'
+expected_path="smoke$(openssl rand -hex 10)"
+menu 15 "$expected_path"
+verify same '' "$original_path"
+
+step='random access path'
+previous_path=$expected_path
+menu 15 ''
+expected_path=$(<access-path)
+[[ $expected_path =~ ^[0-9a-f]{32}$ && $expected_path != "$original_path" && $expected_path != "$previous_path" ]]
+verify same '' "$previous_path"
+
+step='restore original access path'
+previous_path=$expected_path
+expected_path=$original_path
+# Surround the value with slashes so a literal directory named "random" is restored.
+menu 15 "/$original_path/"
+verify same '' "$previous_path"
+
 echo 'Menu smoke test passed. The VM now uses a new random password.'

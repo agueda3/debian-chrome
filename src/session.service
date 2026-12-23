@@ -1,10 +1,10 @@
 [Unit]
-Description=Debian Chrome private display and browser
+Description=Debian Chrome private desktop
 After=network-online.target nftables.service
-Wants=network-online.target
+Wants=network-online.target debian-chrome-terminal.service debian-chrome-telegram.service
 # WARP_UNIT
-StartLimitIntervalSec=90
-StartLimitBurst=8
+StartLimitIntervalSec=30
+StartLimitBurst=10
 
 [Service]
 Type=notify
@@ -15,10 +15,13 @@ User=dchrome
 Group=dchrome
 UMask=0077
 EnvironmentFile=/etc/debian-chrome/config
+EnvironmentFile=-/etc/debian-chrome/desktop.conf
 Environment=LANG=C.UTF-8
 Environment=LANGUAGE=zh_CN:zh
 RuntimeDirectory=debian-chrome
 RuntimeDirectoryMode=0750
+StateDirectory=debian-chrome-browser
+StateDirectoryMode=0700
 ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/debian-chrome/guard.py apply
 # WARP_CHECK
 ExecStart=/bin/bash /usr/local/lib/debian-chrome/session.sh

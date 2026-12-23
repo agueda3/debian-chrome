@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 
+# The desktop and Chromium share one private input-method bus. Only the
+# desktop signals readiness, after X11 and the launchers are in place.
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    exec env -u NOTIFY_SOCKET DESKTOP_NOTIFY_SOCKET="$NOTIFY_SOCKET" \
+        dbus-run-session -- /bin/bash "$0"
+fi
+
 # systemd provides a private /tmp and removes it when this service stops.
 export HOME XDG_RUNTIME_DIR DISPLAY XAUTHORITY
 HOME=$(mktemp -d /tmp/debian-chrome.XXXXXXXX)
@@ -9,14 +16,16 @@ XDG_RUNTIME_DIR="$HOME/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p /tmp/.X11-unix
 DISPLAY=":$((100 + RANDOM % 800))"
-XAUTHORITY="$HOME/.Xauthority"
+XAUTHORITY=/run/debian-chrome/Xauthority
 touch "$XAUTHORITY"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+printf '%s\n' "$DISPLAY" >/run/debian-chrome/display
+chmod 0640 "$XAUTHORITY" /run/debian-chrome/display
 
 sock=/run/debian-chrome/screen.sock
-Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -noreset \
+Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -noreset -s 0 \
     -geometry 1440x900 -depth 24 -desktop Debian-Chrome \
-    -rfbport -1 -rfbunixpath "$sock" -rfbunixmode 0660 \
+    -rfbport -1 -rfbunixpath "$sock" -rfbunixmode 0600 \
     -SecurityTypes None -AlwaysShared -MaxDisconnectionTime 600 \
     -AcceptCutText=1 -SendCutText=1 -SendPrimary=0 -SetPrimary=0 &
 display_pid=$!
@@ -26,60 +35,47 @@ for ((i=0; i<200; i++)); do
     sleep 0.1
 done
 xdpyinfo >/dev/null
-chmod 0660 "$sock"
 
-# An empty Openbox menu prevents accidental desktop launches and shell shortcuts.
+# Only window management actions are bound. The desktop owns the launchers.
 cat > "$HOME/rc.xml" <<'XML'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <desktops><number>1</number></desktops>
+  <keyboard>
+    <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="BottomLeft BottomRight Bottom Left Right Top TopLeft TopRight">
+      <mousebind button="Left" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+  </mouse>
   <applications>
-    <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
+    <application class="Chromium" type="normal"><decor>no</decor><maximized>yes</maximized></application>
   </applications>
 </openbox_config>
 XML
 openbox --config-file "$HOME/rc.xml" &
 wm_pid=$!
 
-case "$UA" in
-    windows) platform="Windows NT 10.0; Win64; x64" ;;
-    macos)   platform="Macintosh; Intel Mac OS X 10_15_7" ;;
-    linux)   platform="X11; Linux x86_64" ;;
-    native)  platform='' ;;
-    *) exit 1 ;;
-esac
-ua_flags=()
-if [[ -n $platform ]]; then
-    version=$(chromium --version)
-    [[ $version =~ ([0-9]+)\. ]]
-    ua_flags=("--user-agent=Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${BASH_REMATCH[1]}.0.0.0 Safari/537.36")
-fi
-
-network=()
-case "$WARP" in
-    yes) network=(--proxy-server=socks5://127.0.0.1:40000 --disable-quic
-                 --force-webrtc-ip-handling-policy=disable_non_proxied_udp
-                 --dns-prefetch-disable) ;;
-    no) network=(--no-proxy-server) ;;
-    *) exit 1 ;;
-esac
-
-# Keep the session bus from notifying systemd before the browser window appears.
-env -u NOTIFY_SOCKET dbus-run-session -- chromium --lang=zh-CN --ozone-platform=x11 \
-    --user-data-dir="$HOME/profile" "${ua_flags[@]}" "${network[@]}" \
-    --incognito --start-maximized --no-first-run --no-default-browser-check \
-    --disable-sync --disable-background-networking --disable-search-engine-choice-screen \
-    --disable-dev-shm-usage --disable-breakpad --disable-logging --password-store=basic &
-browser_pid=$!
-
-# Readiness means the browser has actually mapped a window, not just that X is up.
-for ((i=0; i<360; i++)); do
-    kill -0 "$browser_pid" "$wm_pid" "$display_pid"
-    if grep -q '0x[1-9a-fA-F]' < <(xprop -root _NET_CLIENT_LIST); then
-        systemd-notify --ready
-        wait -n "$browser_pid" "$wm_pid" "$display_pid"
-        exit 0
-    fi
-    sleep 0.25
-done
-echo 'Chromium 未能及时显示窗口。' >&2
-exit 1
+lib=/usr/local/lib/debian-chrome
+# shellcheck source=src/pinyin.sh
+source "$lib/pinyin.sh"
+# Keep the desktop usable with the web text editor if the IME fails to start.
+start_pinyin desktop || export DCHROME_IME_UNAVAILABLE=1
+tint2 -c "$lib/tint2rc" &
+panel_pid=$!
+NOTIFY_SOCKET="${DESKTOP_NOTIFY_SOCKET:-${NOTIFY_SOCKET:-}}" python3 -I "$lib/launcher.py" "$sock" &
+desktop_pid=$!
+wait -n "$desktop_pid" "$panel_pid" "$wm_pid" "$display_pid"

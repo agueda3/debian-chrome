@@ -1,0 +1,40 @@
+[Unit]
+Description=Debian Chrome Telegram Desktop
+PartOf=debian-chrome-session.service
+BindsTo=debian-chrome-session.service
+After=debian-chrome-session.service
+
+[Service]
+Type=exec
+EnvironmentFile=-/etc/debian-chrome/desktop.conf
+User=dchrome-tg
+Group=dchrome
+RuntimeDirectory=debian-chrome-telegram
+RuntimeDirectoryMode=0750
+StateDirectory=debian-chrome-telegram
+StateDirectoryMode=0700
+WorkingDirectory=/run/debian-chrome-telegram
+Environment=LANG=C.UTF-8 QT_QPA_PLATFORM=xcb
+UMask=0077
+# The cleanup socket stays available even if a previously enabled app is hidden.
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/python3 -I /usr/local/lib/debian-chrome/profiles.py
+Restart=on-failure
+RestartSec=2
+# Give the launcher time to ask Telegram to flush its profile before shutdown.
+KillMode=control-group
+TimeoutStopSec=14
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=-/run/dbus -/run/user
+LimitCORE=0
