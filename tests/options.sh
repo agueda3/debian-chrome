@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source src/installer.sh
+source src/settings.sh
 defaults=yes
 
 choose_settings

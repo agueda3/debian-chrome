@@ -7,7 +7,7 @@ from aiohttp import BasicAuth, ClientSession, ClientTimeout
 from yarl import URL
 
 
-async def check(url):
+async def check(url, gateway_only=False):
     password = Path("/etc/debian-chrome/password").read_text(encoding="utf-8").rstrip("\n")
     auth = BasicAuth("chrome", password, encoding="utf-8")
     async with ClientSession(timeout=ClientTimeout(total=10)) as client:
@@ -17,6 +17,8 @@ async def check(url):
         for asset in ("", "client.js", "style.css", "core/rfb.js"):
             async with client.get(url + asset, auth=auth, ssl=False) as response:
                 response.raise_for_status()
+        if gateway_only:
+            return
         async with client.ws_connect(url + "ws", origin=str(URL(url).origin()),
                                      auth=auth, ssl=False) as ws:
             data = b""
@@ -29,7 +31,7 @@ async def check(url):
 async def main():
     for attempt in range(15):
         try:
-            await check(sys.argv[1])
+            await check(sys.argv[1], "--gateway" in sys.argv[2:])
             return
         except Exception:
             if attempt == 14:

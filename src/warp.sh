@@ -50,6 +50,12 @@ install_client() {
 cli() { timeout 25 warp-cli --accept-tos --no-ansi "$@"; }
 
 setup() {
+    export DEBIAN_FRONTEND=noninteractive
+    if ! command -v curl >/dev/null; then
+        umask 022
+        apt-get -o Acquire::Retries=3 update
+        apt-get -o DPkg::Lock::Timeout=120 install --no-install-recommends --no-remove -y curl
+    fi
     if [[ ! -f $marker ]]; then
         if command -v warp-cli >/dev/null || [[ -e /var/lib/cloudflare-warp || -e /etc/cloudflare-warp ]]; then
             if ss -H -ltnp 'sport = :40000' | grep -F '127.0.0.1:40000' | grep -F 'warp-svc' >/dev/null && probe; then

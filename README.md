@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 
 需要使用 systemd、支持非特权用户命名空间和 nftables 的 Debian 13 VPS。建议使用独立的 KVM 虚拟机，至少 2 GiB 内存、3 GiB 可用磁盘。无需提前安装桌面环境、Docker 或 Nginx。
 
+安装后，在 VPS 的 SSH 终端输入 `debian-chrome` 即可进入[管理菜单](#管理菜单)，随时修改单项设置。
+
 ## 打开浏览器
 
 1. 安装完成后会直接打印访问地址、账号 `chrome`、完整密码、UA、WARP 设置及 HTTPS 证书指纹。请妥善保存密码，不要分享终端截图。仅在云安全组和系统防火墙中向自己的 IP 放行选定的 TCP 端口，同时检查 IPv6 规则。脚本不会自动开放入站端口。
@@ -47,24 +49,57 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 - Chromium 只使用 `127.0.0.1:40000` 上的 SOCKS5 代理，目标域名交由代理解析。此端口仅供本机使用，不要对外开放。SSH、网页入口和其他程序的默认路由保持不变。
 - 浏览器账号的其他 IP 连接会被阻断，不支持代理转发的 UDP 流量也会被拦截。WARP 中断时浏览器无法联网，不会切换到 VPS 直连。部分依赖 WebRTC 或 UDP 的功能可能不可用。
 - 安装时和浏览器服务启动前会通过代理访问 [Cloudflare 检测页](https://www.cloudflare.com/cdn-cgi/trace)，仅在返回 `warp=on` 或 `warp=plus` 后放行。连接失败可用 `warp-cli status` 和 `debian-chrome warp-status` 排查，再执行 `debian-chrome restart`。
-- 若机器已有 Cloudflare 客户端，脚本仅复用已通过验证的本地 WARP 代理，不接管已有配置。重装时关闭本项目的 WARP 或卸载时，会停止并禁用由本项目安装的 WARP 服务，保留官方软件包、APT 源和注册信息。重新安装时如检测到原有客户端，请先将它配置为本地代理。
+- 若机器已有 Cloudflare 客户端，脚本仅复用已通过验证的本地 WARP 代理，不接管已有配置。通过菜单关闭 WARP 或卸载时，会停止并禁用由本项目安装的 WARP 服务，保留官方软件包、APT 源和注册信息。
 
-## 管理
+## 管理菜单
 
-以下命令以 root 身份运行。普通用户请在命令前加 `sudo`。
+在 VPS 上以 root 身份运行以下命令。普通用户请使用 `sudo debian-chrome`。
+
+```bash
+debian-chrome
+```
+
+菜单顶部显示当前地址、服务状态和各项设置，默认隐藏密码。输入数字并按回车即可操作。保存后自动回到菜单，无需重装。
+
+| 编号 | 操作 | 生效方式 |
+| --- | --- | --- |
+| 1 | 修改浏览器 UA | 选择 Windows、macOS 或 Linux，确认后重建浏览会话 |
+| 2 | 修改访问端口 | 输入新端口，回车随机选择，输入 0 返回。记得调整防火墙和云安全组 |
+| 3 | 修改访问密码 | 隐藏输入两次，直接回车生成随机密码。新密码会显示在终端 |
+| 4 | 开启或关闭 HTTPS | 确认后使用新地址访问。首次开启会自动生成自签名证书 |
+| 5 | 管理 WARP | 开启、重试、关闭或检查实际出口 |
+| 6 | 查看地址和密码 | 显示完整凭据及 HTTPS 证书指纹 |
+| 7 / 8 / 9 | 查看状态、启动或停止、重启 | 停止或重启会清空当前会话 |
+| 0 | 退出菜单 | 正在运行的服务会继续运行 |
+
+修改端口、密码或 HTTPS 只会重启网页入口，已有网页连接会断开。请使用新地址或新密码重新连接，远程标签页会保留到会话超时。若服务原先已停止，设置会在下次启动时生效。
+
+修改 UA 或切换 WARP 需要重建浏览器，**请先保存当前工作**。首次开启 WARP 会安装所需的 Cloudflare 客户端及依赖。若验证失败，浏览器保持断网。进入菜单 5，选 1 重试，或选 2 明确切回 VPS 直连。
+
+### 旧版只更新管理菜单
+
+如果输入 `debian-chrome` 仍只显示用法，并且旧版安装器已有 WARP 选项，请运行一次下方命令。它只更新管理脚本和所需模板，保留设置、密码、证书和运行中的会话，无需重新安装 Chromium。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.sh -o debian-chrome-install.sh && bash debian-chrome-install.sh --update-menu
+```
+
+### 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
+| `debian-chrome` | 打开交互式管理菜单 |
+| `debian-chrome ua` / `port` / `password` / `ssl` / `warp` | 直接进入对应设置，例如 `debian-chrome port` |
 | `debian-chrome info` | 查看地址、密码、UA 和证书指纹 |
 | `debian-chrome status` | 查看网页服务和浏览器的运行状态 |
 | `debian-chrome warp-status` | 检查所配置的 WARP 出口能否通过 Cloudflare 验证 |
 | `debian-chrome restart` | 结束当前会话并启动全新的浏览器 |
-| `debian-chrome reset-password` | 生成新密码并重启，断开原有连接 |
+| `debian-chrome reset-password` | 生成新密码并重启网页入口，断开原有连接 |
 | `debian-chrome stop` / `debian-chrome start` | 停止或启动两个服务 |
 | `debian-chrome logs` | 查看系统记录的服务启停和故障状态 |
 | `debian-chrome uninstall` | 确认后删除本项目的服务、账号、配置、证书和网络规则，保留 APT 软件包 |
 
-再次运行安装命令可更新程序或更改设置。**重装会清空会话并重新设置密码，回车会生成新密码。** 自签名证书有效期为一年，证书到期前七天内或到期后重新安装会生成新证书。主机 IP 变更时也会重新签发，请重新核对指纹。
+日常修改请使用管理菜单。**完整重装会清空会话并重设密码。** 自签名证书有效期为一年，证书到期前七天内或到期后重新开启 HTTPS 会生成新证书，请重新核对指纹。
 
 下载脚本后可使用参数跳过交互。例如指定 Linux UA、端口 12345 和 HTTPS，其他参数使用默认值。
 
@@ -103,7 +138,10 @@ noVNC、Chromium 和依赖通过 Debian APT 安装。登录保护覆盖客户端
 python3 build.py
 python3 build.py --check
 bash -n install.sh
-shellcheck install.sh src/*.sh tests/options.sh
+shellcheck -x install.sh src/*.sh tests/*.sh
 bash tests/options.sh
+bash tests/settings.sh
 python3 -m unittest discover -s tests -v
 ```
+
+另有 [管理菜单集成测试](tests/menu-smoke.sh)，只用于临时虚拟机。它会更改密码和端口、切换 HTTP 与 HTTPS 并清空浏览会话。请勿在日常 VPS 上执行。

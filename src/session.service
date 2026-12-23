@@ -3,14 +3,13 @@ Description=Debian Chrome private display and browser
 After=network-online.target nftables.service
 Wants=network-online.target
 # WARP_UNIT
-PartOf=debian-chrome.service
 StartLimitIntervalSec=90
 StartLimitBurst=8
 
 [Service]
 Type=notify
 NotifyAccess=all
-TimeoutStartSec=150
+TimeoutStartSec=210
 TimeoutStopSec=8
 User=dchrome
 Group=dchrome

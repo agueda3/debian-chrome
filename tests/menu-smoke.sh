@@ -1,0 +1,161 @@
+#!/bin/bash
+# Destructive integration test. Use only on an isolated, disposable Debian 13 VM.
+# This replaces the password, temporarily enables HTTP and destroys the session.
+set +x
+set -euo pipefail
+if [[ $# != 1 || $1 != --disposable-vm || $EUID != 0 ]]; then
+    echo 'Run only on a disposable test VM: sudo bash tests/menu-smoke.sh --disposable-vm' >&2
+    exit 2
+fi
+
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash LC_ALL=C.UTF-8
+umask 077
+cd /etc/debian-chrome
+[[ -f managed && -s password && -s config && -x /usr/local/sbin/debian-chrome ]]
+grep -qx 'VERSION_ID="13"' /etc/os-release
+
+setting() { sed -n "s/^$1=//p" config; }
+session_pid() { systemctl show --property=MainPID --value debian-chrome-session; }
+
+# A PTY is required because password prompts read /dev/tty. Suppress all menu
+# output, including the credentials it displays. The last 0 exits the main menu.
+menu() {
+    printf '%s\n' "$@" 0 |
+        timeout -k 5s 210s script -q -E never -ec 'debian-chrome' /dev/null >/dev/null 2>&1
+}
+
+step='initial installation'
+original_port=$(setting PORT)
+original_host=$(setting HOST)
+port=$original_port
+ua=windows
+tls=yes
+expected_password=$(<password)
+pid=$(session_pid)
+[[ -n $original_host && $port =~ ^[1-9][0-9]{0,4}$ && -n $expected_password ]]
+
+verify() {
+    local current scheme=http
+    [[ $(setting HOST) == "$original_host" && $(setting WARP) == no ]]
+    [[ $(setting UA) == "$ua" && $(setting PORT) == "$port" && $(setting TLS) == "$tls" ]]
+    [[ $(<password) == "$expected_password" && $(stat -c %a password) == 600 ]]
+    systemctl is-active --quiet debian-chrome
+    systemctl is-active --quiet debian-chrome-session
+    current=$(session_pid)
+    [[ $current =~ ^[1-9][0-9]*$ ]]
+    if [[ $1 == rebuilt ]]; then
+        [[ $current != "$pid" ]]
+    else
+        [[ $current == "$pid" ]]
+    fi
+    pid=$current
+    if [[ $tls == yes ]]; then scheme=https; fi
+    # Keep credentials out of argv, environment variables, logs and tracebacks.
+    python3 -I - "$scheme://127.0.0.1:$port/" 3<<<"${2:-}" 2>/dev/null <<'PY'
+import asyncio
+import os
+from pathlib import Path
+import sys
+
+from aiohttp import BasicAuth, ClientSession, ClientTimeout
+from yarl import URL
+
+async def check():
+    url = sys.argv[1]
+    previous = os.fdopen(3, encoding="utf-8").read().rstrip("\n")
+    password = Path("password").read_text(encoding="utf-8").rstrip("\n")
+    auth = BasicAuth("chrome", password, encoding="utf-8")
+    async with ClientSession(timeout=ClientTimeout(total=8)) as client:
+        for credential, expected in [(None, 401), (BasicAuth("chrome", previous, encoding="utf-8"), 401), (auth, 200)]:
+            async with client.get(url, auth=credential, ssl=False, allow_redirects=False) as response:
+                assert response.status == expected
+        async with client.ws_connect(url + "ws", auth=auth, origin=str(URL(url).origin()), ssl=False) as ws:
+            header = b""
+            while len(header) < 12:
+                header += await asyncio.wait_for(ws.receive_bytes(), 5)
+            assert header.startswith(b"RFB 003.")
+
+asyncio.run(check())
+PY
+    echo "PASS  $step"
+}
+
+restore_on_failure() {
+    local rc=$?
+    if ((rc == 0)); then return; fi
+    echo "FAIL  $step. Attempting to restore HTTPS, port and UA." >&2
+    set +e
+    if [[ $(setting TLS) == no ]]; then menu 4 y; fi
+    if [[ $(setting PORT) != "$original_port" ]]; then menu 2 "$original_port"; fi
+    if [[ $(setting UA) != windows ]]; then menu 1 1 y; fi
+    exit "$rc"
+}
+
+verify same
+trap restore_on_failure EXIT
+trap 'exit 130' INT TERM HUP
+
+step='return from WARP submenu'
+menu 5 0
+verify same
+
+step='change port'
+while read -r candidate; do
+    if [[ $candidate != "$original_port" && $candidate != 40000 &&
+          -z $(ss -H -ltn "sport = :$candidate") ]]; then
+        port=$candidate
+        break
+    fi
+done < <(shuf -i 12000-59999 -n 50)
+[[ $port != "$original_port" ]]
+menu 2 "$port"
+verify same
+[[ -z $(ss -H -ltn "sport = :$original_port") ]]
+
+step='custom UTF-8 password'
+previous=$expected_password
+expected_password="菜单测试: $(openssl rand -hex 16)!"
+menu 3 "$expected_password" "$expected_password"
+verify same "$previous"
+
+step='macOS UA'
+ua=macos
+menu 1 2 y
+verify rebuilt
+
+step='random password'
+previous=$expected_password
+menu 3 ''
+expected_password=$(<password)
+[[ $expected_password =~ ^[0-9a-f]{32}$ && $expected_password != "$previous" ]]
+verify same "$previous"
+
+# Avoid hitting systemd's start rate limit during rapid gateway restarts.
+sleep 10
+step='disable HTTPS'
+tls=no
+menu 4 y
+verify same
+
+step='restore HTTPS'
+tls=yes
+menu 4 y
+verify same
+
+step='Linux UA'
+ua=linux
+menu 1 3 y
+verify rebuilt
+
+step='restore original port'
+alternate_port=$port
+port=$original_port
+menu 2 "$port"
+verify same
+[[ -z $(ss -H -ltn "sport = :$alternate_port") ]]
+
+step='restore Windows UA'
+ua=windows
+menu 1 1 y
+verify rebuilt
+echo 'Menu smoke test passed. The VM now uses a new random password.'

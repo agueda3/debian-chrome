@@ -23,6 +23,7 @@ usage() {
     cat <<'USAGE'
 Debian 13 远程 Chromium
   sudo bash install.sh
+  sudo bash install.sh --update-menu    仅为现有安装更新管理菜单
   sudo bash install.sh --defaults [--ua windows|macos|linux] [--port random|1-65535]
                        [--ssl yes|no] [--warp yes|no] [--host 公网IP]
 未指定的选项将交互询问。--defaults 使用 Windows、随机端口、HTTPS，关闭 WARP。
@@ -31,30 +32,6 @@ https://www.cloudflare.com/application/terms/
 每次安装均会设置新密码。交互时留空或使用 --defaults 将自动生成随机密码。
 重新安装会清空现有浏览器会话。
 USAGE
-}
-
-choose_password() {
-    if [[ $defaults == yes ]]; then return; fi
-    local confirmation
-    while :; do
-        printf '设置浏览器外部访问密码 [输入隐藏，回车随机生成]：' >&2
-        IFS= read -rs access_password </dev/tty || fail '无法读取密码'
-        printf '\n' >&2
-        if [[ -z $access_password ]]; then return; fi
-        if [[ $access_password =~ [[:cntrl:]] || ! $access_password =~ [^[:space:]] ||
-              ${#access_password} -gt 256 ]]; then
-            echo '密码请使用不超过 256 个字符的可见文字，不能全为空白。'
-            continue
-        fi
-        printf '再次输入密码：' >&2
-        IFS= read -rs confirmation </dev/tty || fail '无法读取密码'
-        printf '\n' >&2
-        if [[ $access_password == "$confirmation" ]]; then
-            if ((${#access_password} < 12)); then echo '提示：公网使用建议选择至少 12 位的随机密码。'; fi
-            return
-        fi
-        echo '两次密码不一致，请重新输入。'
-    done
 }
 
 parse_args() {
@@ -85,21 +62,6 @@ prompt() {
     IFS= read -r reply </dev/tty || fail '无法读取终端，请在 SSH 终端运行，或指定 --defaults。'
 }
 
-valid_port() {
-    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )) || return 1
-    # Ports that desktop Chrome blocks as unsafe.
-    case "$1" in
-        1|7|9|11|13|15|17|19|20|21|22|23|25|37|42|43|53|69|77|79|87|95|101|102|103|104|\
-        109|110|111|113|115|117|119|123|135|137|139|143|161|179|389|427|465|512|513|514|\
-        515|526|530|531|532|540|548|554|556|563|587|601|636|989|990|993|995|1719|1720|\
-        1723|2049|3659|4045|5060|5061|6000|6566|666[5-9]|6697|10080) return 1 ;;
-    esac
-    if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
-        [[ $1 == "$old_port" ]] && systemctl is-active --quiet debian-chrome.service || return 1
-    fi
-    return 0
-}
-
 choose_settings() {
     local reply manual=no
     if [[ -z $ua && $defaults == no ]]; then manual=yes; fi
@@ -125,11 +87,8 @@ choose_settings() {
             port=$reply
         fi
         if [[ -z $port || $port == random ]]; then
-            for ((i=0; i<100; i++)); do
-                port=$(shuf -i 12000-59999 -n 1)
-                if [[ $port != 40000 ]] && valid_port "$port"; then break 2; fi
-            done
-            fail '没有找到可用端口'
+            port=$(random_port)
+            break
         fi
         if valid_port "$port"; then break; fi
         [[ $manual == yes ]] || fail '端口无效、被浏览器限制或已被占用'
@@ -214,38 +173,6 @@ create_accounts() {
                 --shell /usr/sbin/nologin "$user"
         fi
     done
-}
-
-write_credentials() {
-    printf 'UA=%s\nPORT=%s\nTLS=%s\nHOST=%s\nWARP=%s\n' "$ua" "$port" "$tls" "$host" "$warp" > "$cfg/config"
-    if [[ -n $access_password ]]; then
-        printf '%s\n' "$access_password" > "$cfg/password.new"
-    else
-        openssl rand -hex 16 > "$cfg/password.new"
-    fi
-    unset access_password
-    mv -f "$cfg/password.new" "$cfg/password"
-    chmod 600 "$cfg/password" "$cfg/config"
-    if [[ $tls == yes ]]; then
-        if [[ ! -s $cfg/key.pem || ! -s $cfg/cert.pem ]] ||
-            ! openssl x509 -in "$cfg/cert.pem" -checkend 604800 -noout >/dev/null ||
-            ! grep -Fqx "$host" "$cfg/cert-host" 2>/dev/null; then
-            openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-                -noenc -days 365 -sha256 -subj '/CN=debian-chrome' \
-                -addext "subjectAltName=IP:$host,IP:127.0.0.1,IP:::1,DNS:localhost" \
-                -addext 'basicConstraints=critical,CA:FALSE' \
-                -keyout "$cfg/key.pem" -out "$cfg/cert.pem"
-            printf '%s\n' "$host" > "$cfg/cert-host"
-        fi
-        sed -i '/^# TLS_CREDENTIALS/c\LoadCredential=cert:/etc/debian-chrome/cert.pem\nLoadCredential=key:/etc/debian-chrome/key.pem' "$stage/gateway.service"
-    fi
-    if ((port < 1024)); then
-        sed -i '/^# PRIVILEGED_PORT/c\AmbientCapabilities=CAP_NET_BIND_SERVICE' "$stage/gateway.service"
-    fi
-    if [[ $warp == yes ]]; then
-        sed -i '/^# WARP_UNIT/c\After=warp-svc.service\nWants=warp-svc.service
-            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket\nExecStartPre=/bin/bash /usr/local/lib/debian-chrome/warp.sh verify' "$stage/session.service"
-    fi
 }
 
 unpack_files() {
@@ -529,7 +456,7 @@ from aiohttp import BasicAuth, ClientSession, ClientTimeout
 from yarl import URL
 
 
-async def check(url):
+async def check(url, gateway_only=False):
     password = Path("/etc/debian-chrome/password").read_text(encoding="utf-8").rstrip("\n")
     auth = BasicAuth("chrome", password, encoding="utf-8")
     async with ClientSession(timeout=ClientTimeout(total=10)) as client:
@@ -539,6 +466,8 @@ async def check(url):
         for asset in ("", "client.js", "style.css", "core/rfb.js"):
             async with client.get(url + asset, auth=auth, ssl=False) as response:
                 response.raise_for_status()
+        if gateway_only:
+            return
         async with client.ws_connect(url + "ws", origin=str(URL(url).origin()),
                                      auth=auth, ssl=False) as ws:
             data = b""
@@ -551,7 +480,7 @@ async def check(url):
 async def main():
     for attempt in range(15):
         try:
-            await check(sys.argv[1])
+            await check(sys.argv[1], "--gateway" in sys.argv[2:])
             return
         except Exception:
             if attempt == 14:
@@ -565,81 +494,423 @@ DCHROME_CHECK_PY
     cat > "$stage/manage.sh" <<'DCHROME_MANAGE_SH'
 #!/bin/bash
 set -euo pipefail
+set +x
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
 [[ $EUID == 0 ]] || { echo '请使用 sudo debian-chrome 运行。' >&2; exit 1; }
-cd /etc/debian-chrome
-# shellcheck source=/dev/null
-source ./config
+cfg=/etc/debian-chrome
+lib=/usr/local/lib/debian-chrome
+bin=/usr/local/sbin/debian-chrome
+units=/etc/systemd/system
 service=debian-chrome
 session=debian-chrome-session
+defaults=no
+unset access_password
+access_password=''
+cd "$cfg"
+# shellcheck source=src/settings.sh
+source "$lib/settings.sh"
 
-show_info() {
-    local scheme=http address=${HOST:?}
-    if [[ $TLS == yes ]]; then scheme=https; fi
+fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+load_config() {
+    # shellcheck source=/dev/null
+    source ./config
+    ua=${UA:?} port=${PORT:?} old_port=${PORT:?} tls=${TLS:?} warp=${WARP:?} host=${HOST:?}
+    scheme=http
+    if [[ $tls == yes ]]; then scheme=https; fi
+    local address=$host
     if [[ $address == *:* ]]; then address="[$address]"; fi
-    printf '\n地址  %s://%s:%s/\n账号  chrome\n密码  %s\nUA    %s\n' \
-        "$scheme" "$address" "$PORT" "$(<password)" "$UA"
-    printf 'WARP  %s\n' "$WARP"
-    if [[ $TLS == yes ]]; then
+    url="$scheme://$address:$port/"
+}
+
+show_endpoint() {
+    printf '\n地址  %s\n' "$url"
+    if [[ $tls == yes ]]; then
         echo '请先核对自签名证书指纹，再输入密码。'
         openssl x509 -in cert.pem -noout -sha256 -fingerprint
     else
         echo '警告！HTTP 将明文传输密码、键盘输入和画面，仅适用于受信网络。'
     fi
-    printf '请在云安全组和防火墙中仅向自己的 IP 放行 TCP %s。\n' "$PORT"
+    printf '请在云安全组和防火墙中仅向自己的 IP 放行 TCP %s。\n' "$port"
     echo '如 VPS 使用 NAT，请将地址中的内网 IP 换成公网 IP，并检查端口映射。'
 }
 
-case ${1:-help} in
+show_info() {
+    show_endpoint
+    printf '账号  chrome\n密码  %s\nUA    %s\nWARP  %s\n' "$(<password)" "$ua" "$warp"
+}
+
+confirm() {
+    local answer
+    read -rp "$1 [y/N]：" answer || exit 0
+    case ${answer,,} in
+        y|yes) ;;
+        *) echo '已取消。'; exit 0 ;;
+    esac
+}
+
+state_label() {
+    case "$1" in
+        active) echo '运行中' ;;
+        inactive) echo '已停止' ;;
+        activating) echo '启动中' ;;
+        deactivating) echo '停止中' ;;
+        failed) echo '启动失败' ;;
+        *) echo "$1" ;;
+    esac
+}
+
+menu() {
+    local choice cmd web_state browser_state platform ssl_label warp_label
+    while :; do
+        load_config
+        web_state=$(systemctl is-active "$service" || :)
+        browser_state=$(systemctl is-active "$session" || :)
+        printf '\n── Debian Chrome 管理菜单 ──\n%s\n' "$url"
+        case "$ua" in
+            windows) platform=Windows ;;
+            macos) platform=macOS ;;
+            linux) platform=Linux ;;
+            *) platform=$ua ;;
+        esac
+        ssl_label=关闭 warp_label=关闭
+        if [[ $tls == yes ]]; then ssl_label=开启; fi
+        if [[ $warp == yes ]]; then warp_label=开启; fi
+        printf '网页入口 %s    浏览器 %s\n\n' "$(state_label "$web_state")" "$(state_label "$browser_state")"
+        printf '  1  修改浏览器 UA    [%s]\n' "$platform"
+        printf '  2  修改访问端口     [%s]\n' "$port"
+        printf '  3  修改访问密码\n'
+        printf '  4  切换 SSL / HTTPS [%s]\n' "$ssl_label"
+        printf '  5  管理 WARP        [%s]\n' "$warp_label"
+        printf '  6  查看地址和密码\n  7  查看服务状态\n'
+        if [[ $web_state == active ]]; then
+            echo '  8  停止服务'
+        else
+            echo '  8  启动服务'
+        fi
+        printf '  9  重启并清空浏览会话\n  0  退出\n\n'
+        read -rp '请选择 [0-9]：' choice || return 0
+        case "$choice" in
+            1) cmd=ua ;;
+            2) cmd=port ;;
+            3) cmd=password ;;
+            4) cmd=ssl ;;
+            5) cmd=warp ;;
+            6) cmd=info ;;
+            7) cmd=status ;;
+            8) if [[ $web_state == active ]]; then cmd=stop; else cmd=start; fi ;;
+            9) cmd=restart ;;
+            0|q|Q) return 0 ;;
+            *) echo '请输入 0 到 9。'; continue ;;
+        esac
+        # Run one action per process so cancellation or a failed change returns here.
+        if [[ $cmd == stop || $cmd == restart ]]; then
+            read -rp '当前标签页和临时数据会被清空，继续吗？[y/N]：' choice || return 0
+            [[ ${choice,,} == y || ${choice,,} == yes ]] || continue
+        fi
+        "$bin" "$cmd" || :
+    done
+}
+
+select_change() {
+    local reply
+    case "$1" in
+        ua)
+            read -rp '1 Windows  2 macOS  3 Linux  0 返回：' reply || exit 0
+            case ${reply,,} in
+                1|windows) ua=windows ;;
+                2|macos) ua=macos ;;
+                3|linux) ua=linux ;;
+                ''|0) exit 0 ;;
+                *) fail '无效的 UA 选项。' ;;
+            esac
+            [[ $ua != "$UA" ]] || { echo 'UA 未改变。'; exit 0; }
+            confirm '修改 UA 会重建浏览器并清空当前标签页，继续吗？' ;;
+        port)
+            read -rp '输入新端口 [回车随机，0 返回]：' port || exit 0
+            case "$port" in
+                0) exit 0 ;;
+                ''|random) port=$(random_port) ;;
+            esac
+            [[ $port != "$old_port" ]] || { echo '端口未改变。'; exit 0; }
+            valid_port "$port" || fail '端口无效、受浏览器限制或已被占用。'
+            [[ $warp != yes || $port != 40000 ]] || fail '40000 已预留给 WARP。' ;;
+        password) choose_password ;;
+        reset-password) ;; # Empty input requests a new random password.
+        ssl)
+            if [[ $tls == yes ]]; then
+                confirm '关闭 HTTPS 后密码和画面将以明文传输，确认关闭吗？'
+                tls=no
+            else
+                confirm '启用 HTTPS 并使用自签名证书吗？'
+                tls=yes
+            fi ;;
+        warp)
+            read -rp '1 开启或重试 WARP  2 关闭 WARP  3 检查出口  0 返回：' reply || exit 0
+            case "$reply" in
+                1)
+                    [[ $port != 40000 ]] || fail '请先将网页访问端口从 40000 改为其他端口。'
+                    echo '首次启用会安装 Cloudflare 客户端。验证失败将保持浏览器断网，需手动重试或关闭 WARP。'
+                    echo 'Cloudflare 服务条款 https://www.cloudflare.com/application/terms/'
+                    confirm '同意条款并重建浏览器吗？当前标签页会清空。'
+                    warp=yes ;;
+                2)
+                    [[ $warp == yes ]] || { echo 'WARP 已关闭。'; exit 0; }
+                    confirm '关闭 WARP 将改用 VPS 直连并清空当前标签页，继续吗？'
+                    warp=no ;;
+                3) warp_status; exit 0 ;;
+                ''|0) exit 0 ;;
+                *) fail '无效的 WARP 选项。' ;;
+            esac ;;
+    esac
+}
+
+warp_status() {
+    if [[ $warp == yes ]]; then bash "$lib/warp.sh" status
+    else echo '浏览器未配置 WARP。'; fi
+}
+
+# A gateway change is reversible. Keep a private snapshot only during the switch.
+restore_on_exit() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if [[ $rollback == yes ]]; then
+        echo '变更失败，正在恢复原设置。' >&2
+        local restored=yes
+        cp -p "$stage/old"/{config,password} "$cfg/" || restored=no
+        cp -p "$stage/old/"*.service "$units/" || restored=no
+        if [[ -s $stage/old/cert.pem && -s $stage/old/key.pem ]]; then
+            cp -p "$stage/old/"*.pem "$cfg/" || restored=no
+        fi
+        systemctl daemon-reload || restored=no
+        if [[ $running == yes ]]; then
+            systemctl reset-failed "$target" 2>/dev/null
+            systemctl restart "$target" || restored=no
+        fi
+        if [[ $restored != yes ]]; then echo '恢复时发生错误，请检查 debian-chrome status。' >&2; fi
+    fi
+    rm -f "$cfg/config.new" "$cfg/password.new"
+    rm -rf -- "$stage"
+    exit "$rc"
+}
+
+apply_change() {
+    local action=$1
+    target=$service
+    if [[ $action == ua || $action == warp ]]; then target=$session; fi
+    running=no
+    if systemctl is-active --quiet "$target" || systemctl is-active --quiet "$service"; then
+        running=yes
+    fi
+    if [[ $target == "$session" ]]; then
+        WARP="$warp" python3 -I "$lib/guard.py" check
+    fi
+    echo '正在应用设置…'
+    stage=$(mktemp -d /run/debian-chrome-change.XXXXXXXX)
+    rollback=no
+    trap restore_on_exit EXIT
+    mkdir "$stage/old"
+    cp -p config password "$units"/debian-chrome{,-session}.service "$stage/old/"
+    if [[ -s cert.pem && -s key.pem ]]; then cp -p cert.pem key.pem "$stage/old/"; fi
+    rollback=yes
+    if [[ $action == warp ]]; then systemctl stop "$session"; fi
+    if [[ $action == password || $action == reset-password ]]; then
+        save_password
+    else
+        save_config
+    fi
+    if [[ $action == ssl ]]; then ensure_certificate; fi
+    render_units
+    systemctl daemon-reload
+    if [[ $action == warp ]]; then
+        if [[ $warp == yes ]]; then
+            # Once WARP is selected, even a failed setup must not resume direct browsing.
+            rollback=no
+            bash "$lib/warp.sh" setup || fail '未启用直连。请在 WARP 菜单中重试或明确选择关闭。'
+        else
+            bash "$lib/warp.sh" stop
+        fi
+    fi
+    load_config
+    if [[ $running == yes ]]; then
+        systemctl reset-failed "$target" 2>/dev/null || :
+        systemctl restart "$target"
+        if [[ $target == "$service" ]]; then
+            python3 -I "$lib/check.py" "$scheme://127.0.0.1:$port/" --gateway
+        fi
+        echo '设置已生效。'
+    else
+        echo '设置已保存，将在下次启动服务时生效。'
+    fi
+    rollback=no
+    case "$action" in
+        port|ssl) show_endpoint ;;
+        password|reset-password) show_info ;;
+        ua|warp) printf '浏览器 UA  %s    WARP  %s\n' "$ua" "$warp" ;;
+    esac
+}
+
+uninstall() {
+    if [[ ${1:-} != --yes ]]; then
+        read -rp '这会删除远程会话、登录密码和证书。输入 uninstall 确认：' reply
+        [[ $reply == uninstall ]] || exit 1
+    fi
+    systemctl disable --now "$service"
+    systemctl stop "$session"
+    bash "$lib/warp.sh" stop
+    nft destroy table inet debian_chrome
+    rm -f /etc/systemd/system/debian-chrome{,-session}.service
+    systemctl daemon-reload
+    cd /
+    rm -rf /usr/local/lib/debian-chrome /etc/debian-chrome
+    rm -f /usr/local/sbin/debian-chrome
+    userdel dchrome-web
+    userdel dchrome
+    echo '已卸载。通过 APT 安装的软件包保留，避免影响其他服务。'
+}
+
+case ${1:-menu} in
+    menu) menu; exit 0 ;;
+    info|logs|status|warp-status) ;;
+    ua|port|ssl|password|reset-password|warp|start|stop|restart|uninstall)
+        exec 9>/run/debian-chrome-install.lock
+        flock -n 9 || fail '已有安装或设置操作正在进行。' ;;
+    *) echo '用法  sudo debian-chrome [menu|ua|port|password|ssl|warp|info|status|warp-status|start|stop|restart|logs|reset-password|uninstall]'; exit 0 ;;
+esac
+
+load_config
+case "$1" in
     info) show_info ;;
-    warp-status)
-        if [[ $WARP == yes ]]; then bash /usr/local/lib/debian-chrome/warp.sh status
-        else echo '浏览器未配置 WARP。'; fi ;;
+    warp-status) warp_status ;;
     status) systemctl --no-pager --full status "$service" "$session" ;;
     start|stop|restart) systemctl "$1" "$service" "$session" ;;
     logs) journalctl -u "$service" -u "$session" -n 80 --no-pager ;;
-    reset-password)
-        openssl rand -hex 16 > password.new
-        mv -f password.new password
-        systemctl restart "$service" "$session"
-        show_info
-        ;;
-    uninstall)
-        if [[ ${2:-} != --yes ]]; then
-            read -rp '这会删除远程会话、登录密码和证书。输入 uninstall 确认：' reply
-            [[ $reply == uninstall ]] || exit 1
-        fi
-        systemctl disable --now "$service"
-        systemctl stop "$session"
-        bash /usr/local/lib/debian-chrome/warp.sh stop
-        nft destroy table inet debian_chrome
-        rm -f /etc/systemd/system/debian-chrome{,-session}.service
-        systemctl daemon-reload
-        cd /
-        rm -rf /usr/local/lib/debian-chrome /etc/debian-chrome
-        rm -f /usr/local/sbin/debian-chrome
-        userdel dchrome-web
-        userdel dchrome
-        echo '已卸载。通过 APT 安装的软件包保留，避免影响其他服务。'
-        ;;
-    *) echo '用法  sudo debian-chrome {info|status|warp-status|start|stop|restart|logs|reset-password|uninstall}' ;;
+    ua|port|ssl|password|reset-password|warp) select_change "$1"; apply_change "$1" ;;
+    uninstall) uninstall "${2:-}" ;;
 esac
 DCHROME_MANAGE_SH
+    cat > "$stage/settings.sh" <<'DCHROME_SETTINGS_SH'
+#!/bin/bash
+# Shared by installation and the local management command.
+declare -g defaults old_port ua port tls host warp cfg stage lib units
+
+choose_password() {
+    if [[ $defaults == yes ]]; then return; fi
+    local confirmation
+    while :; do
+        printf '设置浏览器外部访问密码 [输入隐藏，回车随机生成]：' >&2
+        IFS= read -rs access_password </dev/tty || fail '无法读取密码'
+        printf '\n' >&2
+        if [[ -z $access_password ]]; then return; fi
+        if [[ $access_password =~ [[:cntrl:]] || ! $access_password =~ [^[:space:]] ||
+              ${#access_password} -gt 256 ]]; then
+            echo '密码请使用不超过 256 个字符的可见文字，不能全为空白。'
+            continue
+        fi
+        printf '再次输入密码：' >&2
+        IFS= read -rs confirmation </dev/tty || fail '无法读取密码'
+        printf '\n' >&2
+        if [[ $access_password == "$confirmation" ]]; then
+            if ((${#access_password} < 12)); then echo '提示：公网使用建议选择至少 12 位的随机密码。'; fi
+            return
+        fi
+        echo '两次密码不一致，请重新输入。'
+    done
+}
+
+valid_port() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )) || return 1
+    # Ports that desktop Chrome blocks as unsafe.
+    case "$1" in
+        1|7|9|11|13|15|17|19|20|21|22|23|25|37|42|43|53|69|77|79|87|95|101|102|103|104|\
+        109|110|111|113|115|117|119|123|135|137|139|143|161|179|389|427|465|512|513|514|\
+        515|526|530|531|532|540|548|554|556|563|587|601|636|989|990|993|995|1719|1720|\
+        1723|2049|3659|4045|5060|5061|6000|6566|666[5-9]|6697|10080) return 1 ;;
+    esac
+    if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
+        [[ $1 == "$old_port" ]] && systemctl is-active --quiet debian-chrome.service || return 1
+    fi
+    return 0
+}
+
+random_port() {
+    local i candidate
+    for ((i=0; i<100; i++)); do
+        candidate=$(shuf -i 12000-59999 -n 1)
+        if [[ $candidate != 40000 && $candidate != "$old_port" ]] && valid_port "$candidate"; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+    done
+    fail '没有找到可用端口'
+}
+
+save_config() {
+    printf 'UA=%s\nPORT=%s\nTLS=%s\nHOST=%s\nWARP=%s\n' "$ua" "$port" "$tls" "$host" "$warp" > "$cfg/config.new"
+    chmod 600 "$cfg/config.new"
+    mv -f "$cfg/config.new" "$cfg/config"
+}
+
+save_password() {
+    if [[ -n $access_password ]]; then
+        printf '%s\n' "$access_password" > "$cfg/password.new"
+    else
+        openssl rand -hex 16 > "$cfg/password.new"
+    fi
+    unset access_password
+    mv -f "$cfg/password.new" "$cfg/password"
+    chmod 600 "$cfg/password"
+}
+
+ensure_certificate() {
+    if [[ $tls == yes ]]; then
+        if [[ ! -s $cfg/key.pem || ! -s $cfg/cert.pem ]] ||
+            ! openssl x509 -in "$cfg/cert.pem" -checkend 604800 -noout >/dev/null ||
+            ! grep -Fqx "$host" "$cfg/cert-host" 2>/dev/null; then
+            openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -noenc -days 365 -sha256 -subj '/CN=debian-chrome' \
+                -addext "subjectAltName=IP:$host,IP:127.0.0.1,IP:::1,DNS:localhost" \
+                -addext 'basicConstraints=critical,CA:FALSE' \
+                -keyout "$stage/key.pem" -out "$stage/cert.pem"
+            install -m 600 "$stage/key.pem" "$stage/cert.pem" "$cfg/"
+            printf '%s\n' "$host" > "$cfg/cert-host"
+        fi
+    fi
+}
+
+# Always render from pristine templates. Options must be reversible.
+render_units() {
+    cp "$lib/session.service" "$lib/gateway.service" "$stage/"
+    if [[ $tls == yes ]]; then
+        sed -i '/^# TLS_CREDENTIALS/c\LoadCredential=cert:/etc/debian-chrome/cert.pem\nLoadCredential=key:/etc/debian-chrome/key.pem' "$stage/gateway.service"
+    fi
+    if ((port < 1024)); then
+        sed -i '/^# PRIVILEGED_PORT/c\AmbientCapabilities=CAP_NET_BIND_SERVICE' "$stage/gateway.service"
+    fi
+    if [[ $warp == yes ]]; then
+        sed -i '/^# WARP_UNIT/c\After=warp-svc.service\nWants=warp-svc.service
+            /^# WARP_CHECK/c\IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/nscd/socket\nExecStartPre=/bin/bash /usr/local/lib/debian-chrome/warp.sh verify' "$stage/session.service"
+    fi
+    install -m 644 "$stage/session.service" "$units/debian-chrome-session.service"
+    install -m 644 "$stage/gateway.service" "$units/debian-chrome.service"
+}
+DCHROME_SETTINGS_SH
     cat > "$stage/session.service" <<'DCHROME_SESSION_SERVICE'
 [Unit]
 Description=Debian Chrome private display and browser
 After=network-online.target nftables.service
 Wants=network-online.target
 # WARP_UNIT
-PartOf=debian-chrome.service
 StartLimitIntervalSec=90
 StartLimitBurst=8
 
 [Service]
 Type=notify
 NotifyAccess=all
-TimeoutStartSec=150
+TimeoutStartSec=210
 TimeoutStopSec=8
 User=dchrome
 Group=dchrome
@@ -764,6 +1035,12 @@ install_client() {
 cli() { timeout 25 warp-cli --accept-tos --no-ansi "$@"; }
 
 setup() {
+    export DEBIAN_FRONTEND=noninteractive
+    if ! command -v curl >/dev/null; then
+        umask 022
+        apt-get -o Acquire::Retries=3 update
+        apt-get -o DPkg::Lock::Timeout=120 install --no-install-recommends --no-remove -y curl
+    fi
     if [[ ! -f $marker ]]; then
         if command -v warp-cli >/dev/null || [[ -e /var/lib/cloudflare-warp || -e /etc/cloudflare-warp ]]; then
             if ss -H -ltnp 'sport = :40000' | grep -F '127.0.0.1:40000' | grep -F 'warp-svc' >/dev/null && probe; then
@@ -1243,17 +1520,20 @@ connect();
 DCHROME_WEB_CLIENT_JS
 }
 
+install_manager() {
+    install -m 644 "$stage"/{settings.sh,check.py,session.service,gateway.service,warp.sh} "$lib/"
+    install -m 755 "$stage/manage.sh" "$bin"
+}
+
 install_files() {
     install -d -m 755 "$lib" "$lib/web"
-    install -m 644 "$stage"/{gateway.py,guard.py,session.sh,warp.sh} "$lib/"
+    install -m 644 "$stage"/{gateway.py,guard.py,session.sh} "$lib/"
     install -m 644 "$stage"/web/* "$lib/web/"
-    install -m 755 "$stage/manage.sh" "$bin"
-    install -m 644 "$stage/session.service" "$units/debian-chrome-session.service"
-    install -m 644 "$stage/gateway.service" "$units/debian-chrome.service"
+    install_manager
 }
 
 main() {
-    parse_args "$@"
+    if [[ ${1:-} != --update-menu ]]; then parse_args "$@"; fi
     [[ $EUID == 0 ]] || fail '请使用 root 或 sudo bash install.sh'
     # shellcheck source=/dev/null
     source /etc/os-release
@@ -1261,6 +1541,21 @@ main() {
     [[ -d /run/systemd/system ]] || fail '需要以 systemd 启动的 Debian 13 VPS。'
     exec 9>/run/debian-chrome-install.lock
     flock -n 9 || fail '另一个安装进程正在运行。'
+    stage=$(mktemp -d /run/debian-chrome-install.XXXXXXXX)
+    trap 'rm -rf -- "$stage"' EXIT
+    unpack_files
+    # shellcheck source=src/settings.sh
+    source "$stage/settings.sh"
+    if [[ ${1:-} == --update-menu ]]; then
+        [[ $# == 1 ]] || fail '--update-menu 不能与其他选项一起使用。'
+        if [[ ! -f $cfg/managed || ! -s $cfg/password || ! -d $lib || ! -f $units/debian-chrome.service ]] ||
+            ! grep -Eq '^WARP=(yes|no)$' "$cfg/config"; then
+            fail '未找到兼容的 debian-chrome 安装。'
+        fi
+        install_manager
+        echo '管理菜单已更新。原设置和浏览会话均已保留。请运行 debian-chrome。'
+        return
+    fi
     if [[ -f $cfg/managed ]]; then
         if [[ -f $cfg/config ]]; then old_port=$(sed -n 's/^PORT=//p' "$cfg/config"); fi
         echo '检测到已安装版本，重新配置会清空当前浏览会话。'
@@ -1283,9 +1578,6 @@ main() {
     fi
     detect_host
     umask 077
-    stage=$(mktemp -d /run/debian-chrome-install.XXXXXXXX)
-    trap 'rm -rf -- "$stage"' EXIT
-    unpack_files
     install -d -m 700 "$cfg"
     touch "$cfg/managed"
     create_accounts
@@ -1297,8 +1589,11 @@ main() {
     if [[ -f $units/debian-chrome.service ]]; then
         systemctl stop debian-chrome.service debian-chrome-session.service
     fi
-    write_credentials
+    save_config
+    save_password
+    ensure_certificate
     install_files
+    render_units
     systemctl daemon-reload
     if [[ $warp == yes ]]; then
         bash "$lib/warp.sh" setup || fail '未能启用 WARP，安装已中止。请排查后重新运行。'
@@ -1316,7 +1611,7 @@ main() {
     fi
     echo '安装完成。'
     "$bin" info
-    echo '管理命令  sudo debian-chrome help'
+    echo '打开管理菜单  sudo debian-chrome'
 }
 
 if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then main "$@"; fi
