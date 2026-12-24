@@ -186,6 +186,7 @@ def warn(text):
 
 def run(launch, ready, telegram=False, browser="chromium"):
     import downloads
+    import taskmenu
 
     window = Gtk.Window(title="Debian 13")
     window.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
@@ -327,5 +328,6 @@ def run(launch, ready, telegram=False, browser="chromium"):
     screen.connect("size-changed", resize)
     resize()
     window.show_all()
+    taskmenu.attach(window)
     GLib.idle_add(ready)
     Gtk.main()

@@ -51,13 +51,22 @@ bash debian-chrome-install.sh --defaults --port 12345 --ssl yes \
 
 1. 安装完成后，SSH 终端会显示地址、账号 `chrome`、完整密码、浏览器、UA、WARP 设置及 HTTPS 证书指纹。不要分享终端截图。在云安全组和防火墙中仅向自己的 IP 放行所选 TCP 端口，并检查 IPv6 规则。脚本不会自动放行入站流量。
 2. 在本地浏览器打开包含目录的完整地址，例如 `https://203.0.113.10:12345/myDesk_7p9/`，保留末尾的 `/`。默认使用自签名证书，首次访问会有警告。**先核对证书详情中的 SHA-256 指纹**，与 SSH 终端显示的一致后再输入账号密码。
-3. 桌面图标**单击选中，双击打开**。双击 Google Chrome 或 Chromium 后，在远程浏览器地址栏输入网址并回车。最小化后单击顶部任务栏即可恢复窗口。关闭浏览器后，双击桌面图标可重新打开。
+3. 桌面图标**单击选中，双击打开**。双击 Google Chrome 或 Chromium 后，在远程浏览器地址栏输入网址并回车。关闭浏览器后，双击桌面图标可重新打开。
+4. 左键单击顶部任务栏的窗口标签可以切换、最小化或恢复窗口。
 
 ![同时安装 Google Chrome 和 Chromium 的 Debian 13 云桌面，文本编辑器中打开了出行清单](docs/desktop.png)
 
 **只访问 IP 和端口看到 403 属于正常情况。** 根路径、错误目录及缺少末尾斜杠的地址均不会弹出登录框。正确目录下的页面、静态资源和 WebSocket 连接仍要求密码。目录可能出现在浏览历史、终端输出或上游代理日志中，请不要将目录当作密码。忘记完整地址时，在 SSH 终端运行 `debian-chrome info`。
 
 左侧小箭头可展开桌面操作菜单。手机上快速连点两下浏览器图标打开应用，再点「浏览器地址栏」，输入网址后点「粘贴到远端」，最后点「回车」。
+
+### 从顶部任务栏关闭窗口
+
+**右键单击窗口标签，核对菜单中的标题，再选「关闭窗口」。** 后台和已最小化的窗口也支持此操作。按 `Esc` 或点击菜单外取消。
+
+![示例网页 B 在前台，右键示例网页 A 的任务栏标签选择关闭窗口](docs/taskmenu.png)
+
+关闭浏览器窗口会关闭其中的所有网页标签。只想关闭一个网页时，点远程浏览器内该网页标签上的「×」。
 
 ### 桌面文本文档
 
@@ -232,7 +241,7 @@ curl -fsSL https://raw.githubusercontent.com/agueda3/debian-chrome/main/install.
 
 ## 修改和测试
 
-`src/` 包含安装逻辑、服务脚本和网页网关，`web/` 是客户端，`extension/` 是 Chromium 右键翻译扩展。修改源码后需要重新生成并一起提交独立的 `install.sh`。构建只需 Python 3，测试在 Debian 13 上使用 `python3-aiohttp` 和 `shellcheck`。检查 JavaScript 语法还需要 Node.js。
+`src/` 包含安装逻辑、服务脚本和网页网关，`web/` 是客户端，`extension/` 是 Chromium 右键翻译扩展。修改源码后需要重新生成并一起提交独立的 `install.sh`。构建只需 Python 3，测试在 Debian 13 上使用 `python3-aiohttp`、`python3-xlib` 和 `shellcheck`。检查 JavaScript 语法还需要 Node.js。
 
 ```bash
 python3 build.py

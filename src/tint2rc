@@ -40,6 +40,7 @@ task_active_font_color = #ffffff 100
 task_background_id = 2
 task_active_background_id = 3
 mouse_left = toggle_iconify
+# taskmenu.py handles right clicks. Never close directly on button release.
 mouse_right = none
 mouse_middle = none
 time1_format = %m月%d日   %H:%M
